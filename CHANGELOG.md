@@ -15,6 +15,11 @@
 
 ## remote-ops
 
+### 0.3.1（2026-12-04）
+
+- 两个 skill 的 frontmatter 加上 `compatibility`，写明对开发机和 k3s 节点的要求（Linux、bash、ssh、git、python3、免 sudo 的 kubectl）。
+- skill 移到 `skills/remote-ops/` 下，内容不变。
+
 ### 0.3.0（2026-12-04）
 
 - 生成的 skill 由 `deploy-<服务名>` 改为 `<服务名>-ops`，部署、排查、数据库合在一起。用旧版生成器生成的目录在 `--force` 时自动迁移，手写的同名目录不动。
