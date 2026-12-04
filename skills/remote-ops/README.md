@@ -1,6 +1,6 @@
 # remote-ops：远程部署与调试
 
-> 本仓库 `remote-ops` 分组的使用说明，包含 `skills/remote-ops-doctor` 和 `skills/ops-skill-gen` 两个 skill。安装方式见[仓库 README](../README.md#安装)。
+> 本仓库 `remote-ops` 分组的使用说明，包含 `remote-ops-doctor` 和 `ops-skill-gen` 两个 skill。安装方式见[仓库 README](../../README.md#安装)。
 
 在 A 机器上让 Coding Agent 替你完成这一整套工作：编译代码、替换 B 上 k3s Pod 里的服务、重启、看日志、调试。
 
@@ -50,9 +50,9 @@ B：192.168.1.20，登录用户 ops（或者 ssh 别名 b）
 
 ## 安装
 
-在仓库根目录执行 `scripts/install.sh -p remote-ops`，两个 skill 会同时装给 Claude Code、Codex、pi、dsh。其他安装方式（Claude Code 插件、claude.ai 上传）见[仓库 README](../README.md#安装)。
+两个 skill 要一起装。按 Agent 选一种方式，见[仓库 README](../../README.md#安装)，例如 Claude Code 用 `claude plugin install remote-ops@personal-skills`，dsh 用 `scripts/install.sh -a agents -p remote-ops`。
 
-生成运维 skill 时，生成器会加上 `--link .claude/skills`，让 Claude Code 也能在项目里发现它；其他 Agent 读 `.agents/skills/`。
+生成运维 skill 时，生成器会加上 `--link .claude/skills`，让 Claude Code 也能在业务 repo 里发现它；其他 Agent 读 `.agents/skills/`。
 
 ## 前提
 

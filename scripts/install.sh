@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 把本仓库 skills/ 下的 skill 装到各 Coding Agent 的用户级 skill 目录（默认软链接，改仓库即生效）。
+# 把本仓库 skills/<分组>/<skill>/ 下的 skill 装到各 Coding Agent 的用户级 skill 目录（默认软链接，改仓库即生效）。
 #
 #   scripts/install.sh                       # 全部 skill → ~/.agents/skills 和 ~/.claude/skills
 #   scripts/install.sh -p remote-ops         # 只装 marketplace.json 里 remote-ops 这组
@@ -60,7 +60,7 @@ PY
 ours() {
   local t=$1 name=$2
   if [ -L "$t" ]; then
-    [ "$(readlink "$t")" = "$SRC/$name" ]
+    [ "$(readlink "$t")" = "$(path_of "$name")" ]
   else
     [ -f "$t/$MARKER" ] && [ "$(head -1 "$t/$MARKER")" = "$ROOT" ]
   fi
@@ -83,14 +83,23 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-ALL=()
-for d in "$SRC"/*/; do [ -f "$d/SKILL.md" ] && ALL+=("$(basename "$d")"); done
+# skill 可以在 skills/ 下任意深度（目前是 skills/<分组>/<skill>/），按目录名找；
+# 找到 SKILL.md 就不再往下找，所以 assets 里的模板不会被当成 skill
+ALL=() PATHS=()
+while IFS= read -r f; do
+  d=$(dirname "$f"); ALL+=("$(basename "$d")"); PATHS+=("$d")
+done < <(cd "$SRC" && find "$PWD" -name SKILL.md -not -path '*/assets/*' | sort)
+path_of() {
+  local i
+  for i in "${!ALL[@]}"; do [ "${ALL[$i]}" = "$1" ] && { echo "${PATHS[$i]}"; return 0; }; done
+  return 1
+}
 if [ -n "$PLUGIN" ]; then
   group=$(plugin_skills "$PLUGIN") || exit 1
   while IFS= read -r n; do NAMES+=("$n"); done <<< "$group"
 fi
 [ ${#NAMES[@]} -gt 0 ] || NAMES=("${ALL[@]}")
-for n in "${NAMES[@]}"; do [ -f "$SRC/$n/SKILL.md" ] || die "没有这个 skill：${n}（可选：${ALL[*]}）"; done
+for n in "${NAMES[@]}"; do path_of "$n" >/dev/null || die "没有这个 skill：${n}（可选：${ALL[*]}）"; done
 
 IFS=, read -r -a TARGETS <<< "$AGENTS"
 
@@ -123,16 +132,16 @@ for a in "${TARGETS[@]}"; do
       continue
     fi
     if [ -e "$t" ] || [ -L "$t" ]; then
-      if [ $MODE = link ] && [ -L "$t" ] && [ "$(readlink "$t")" = "$SRC/$n" ]; then echo "  已是最新 $n"; continue; fi
+      if [ $MODE = link ] && [ -L "$t" ] && [ "$(readlink "$t")" = "$(path_of "$n")" ]; then echo "  已是最新 $n"; continue; fi
       # 可以替换：本仓库装的；或者一个失效的链接（比如仓库搬过家）
       if ours "$t" "$n" || { [ -L "$t" ] && [ ! -e "$t" ]; }; then run rm -rf "$t"
       else echo "  跳过 ${n}：$t 已存在且不是本仓库装的，请自己处理" >&2; rc=1; continue; fi
     fi
     run mkdir -p "$dest"
     if [ $MODE = link ]; then
-      run ln -s "$SRC/$n" "$t"; echo "  链接 $n"
+      run ln -s "$(path_of "$n")" "$t"; echo "  链接 $n"
     else
-      run cp -R "$SRC/$n" "$t"
+      run cp -R "$(path_of "$n")" "$t"
       [ -n "$DRY" ] || printf '%s\n%s\n' "$ROOT" "$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)" > "$t/$MARKER"
       echo "  复制 $n"
     fi

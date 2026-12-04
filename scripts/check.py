@@ -26,7 +26,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SKILLS = os.path.join(ROOT, "skills")
 
 # 每个 skill 都要能单独安装，所以共用的文件在各 skill 里各放一份。
-# 格式：相对路径 -> [源 skill, 副本 skill...]。改文件时改源 skill 里的那份，再跑 --fix。
+# 格式：相对路径 -> [源 skill, 副本 skill...]（按 skill 名）。改文件时改源 skill 里的那份，再跑 --fix。
 SHARED = {
     "scripts/probe_pod.sh": ["remote-ops-doctor", "ops-skill-gen"],
     "references/handoff.md": ["remote-ops-doctor", "ops-skill-gen"],
@@ -64,11 +64,23 @@ def frontmatter(path):
     return fm, m.group(2)
 
 
-def check_skill(name):
-    d = os.path.join(SKILLS, name)
+def find_skills():
+    """skills/ 下所有含 SKILL.md 的目录（目前是 skills/<分组>/<skill>/），返回 {名字: 绝对路径}。"""
+    found = {}
+    for dirpath, dirs, files in os.walk(SKILLS):
+        if "SKILL.md" in files:
+            name = os.path.basename(dirpath)
+            if name in found:
+                err(f"skill 重名：{os.path.relpath(found[name], ROOT)} 和 {os.path.relpath(dirpath, ROOT)}")
+            found[name] = dirpath
+            dirs[:] = []  # skill 里面不再找
+    return found
+
+
+def check_skill(name, d):
     path = os.path.join(d, "SKILL.md")
     fm, body = frontmatter(path)
-    where = f"skills/{name}/SKILL.md"
+    where = os.path.relpath(path, ROOT)
     if fm is None:
         return err(f"{where}：缺少 --- 包围的 frontmatter")
     for k in sorted(set(fm) - ALLOWED_KEYS):
@@ -94,7 +106,7 @@ def check_skill(name):
                 err(f"{os.path.relpath(os.path.join(dirpath, bad), ROOT)}：skill 里不应带 Agent 指令文件")
 
 
-def check_marketplace(names):
+def check_marketplace(skills):
     path = os.path.join(ROOT, ".claude-plugin", "marketplace.json")
     try:
         m = json.load(open(path, encoding="utf-8"))
@@ -107,24 +119,29 @@ def check_marketplace(names):
             if not os.path.isfile(os.path.join(ROOT, rel, "SKILL.md")):
                 err(f"marketplace.json：分组 {p['name']} 列出的 {s} 不存在")
             grouped.add(os.path.basename(rel))
+            if not rel.startswith(os.path.join("skills", p["name"]) + os.sep):
+                warnings.append(f"marketplace.json：分组 {p['name']} 的 {s} 不在 skills/{p['name']}/ 下")
         if not p.get("version"):
             warnings.append(f"marketplace.json：分组 {p['name']} 没有 version")
-    for n in sorted(set(names) - grouped):
-        warnings.append(f"skills/{n} 不属于 marketplace.json 里的任何分组，用 Claude Code 插件方式装不到它")
+    for n in sorted(set(skills) - grouped):
+        warnings.append(f"{os.path.relpath(skills[n], ROOT)} 不属于 marketplace.json 里的任何分组，用 Claude Code 插件方式装不到它")
 
 
-def check_shared(fix):
+def check_shared(skills, fix):
     for rel, (src, *copies) in SHARED.items():
-        a = os.path.join(SKILLS, src, rel)
+        if src not in skills or any(c not in skills for c in copies):
+            err(f"SHARED[{rel}] 里的 skill 不存在：{[src, *copies]}")
+            continue
+        a = os.path.join(skills[src], rel)
         for c in copies:
-            b = os.path.join(SKILLS, c, rel)
+            b = os.path.join(skills[c], rel)
             if os.path.isfile(b) and open(a, "rb").read() == open(b, "rb").read():
                 continue
             if fix:
                 shutil.copy2(a, b)
-                print(f"同步  skills/{src}/{rel} → skills/{c}/{rel}")
+                print(f"同步  {os.path.relpath(a, ROOT)} → {os.path.relpath(b, ROOT)}")
             else:
-                err(f"skills/{c}/{rel} 和 skills/{src}/{rel} 不一致（改源文件后运行 --fix）")
+                err(f"{os.path.relpath(b, ROOT)} 和 {os.path.relpath(a, ROOT)} 不一致（改源文件后运行 --fix）")
 
 
 def check_syntax():
@@ -147,13 +164,14 @@ def check_syntax():
 
 def main():
     fix = "--fix" in sys.argv
-    names = sorted(x for x in os.listdir(SKILLS) if os.path.isfile(os.path.join(SKILLS, x, "SKILL.md")))
+    skills = find_skills()
+    names = sorted(skills)
     if fix:
-        check_shared(True)
+        check_shared(skills, True)
     for n in names:
-        check_skill(n)
-    check_marketplace(names)
-    check_shared(False)
+        check_skill(n, skills[n])
+    check_marketplace(skills)
+    check_shared(skills, False)
     check_syntax()
     for w in warnings:
         print(f"注意  {w}")

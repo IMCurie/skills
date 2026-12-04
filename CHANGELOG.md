@@ -7,9 +7,11 @@
 ### 2026-12-04
 
 - 仓库从 `deploy` 改名为 `skills`，作为个人 skill 合集，remote-ops 成为其中一个分组。
-- 改用社区通行的布局：`skills/` 下平铺每个 skill，`.claude-plugin/marketplace.json` 定义分组。
+- `.claude-plugin/marketplace.json` 定义分组和版本号，Claude Code 和 Codex 都从它安装。
 - 新增 `scripts/install.sh`（装到 Claude Code、Codex、pi、dsh）、`scripts/check.py`（规范检查和共享文件同步）、`scripts/build.py`（打 claude.ai 上传用的 zip）。
-- remote-ops 的使用说明移到 `docs/remote-ops.md`，端到端测试移到 `tests/remote-ops/e2e/`。
+- 参考 mattpocock/skills：skill 按分组放在 `skills/<分组>/<skill>/`，每组一个 README；README 按 Agent 分别给出安装方式。
+- 安装方式实测：Claude Code 和 Codex 的本地插件市场、`pi install` 本地路径、`install.sh` 软链接（dsh 等）、claude.ai 上传 zip。
+- remote-ops 的使用说明移到 `skills/remote-ops/README.md`，端到端测试移到 `tests/remote-ops/e2e/`。
 
 ## remote-ops
 

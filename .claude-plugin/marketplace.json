@@ -12,7 +12,7 @@
       "version": "0.3.0",
       "source": "./",
       "strict": false,
-      "skills": ["./skills/remote-ops-doctor", "./skills/ops-skill-gen"],
+      "skills": ["./skills/remote-ops/remote-ops-doctor", "./skills/remote-ops/ops-skill-gen"],
       "keywords": ["k3s", "kubernetes", "systemd", "deploy", "debug", "mysql", "ssh", "go", "python"]
     }
   ]
