@@ -1,0 +1,74 @@
+---
+name: deploy-{{SERVICE_SLUG}}
+description: 把本 repo 的服务 {{SERVICE}} 编译后部署到 B（ssh 别名 {{SSH_HOST}}）上的 k3s Pod（namespace {{NS}}，label {{SELECTOR}}）里，在容器内用 systemd 重启，并负责查看 journald 日志、回滚和远程排查问题。只要在这个 repo 里提到部署、发布、更新到 B、替换代码、重启服务、看日志、服务挂了或报错、回滚，即使没说“部署”两个字，也应使用。
+---
+
+# 部署 {{SERVICE}} 到 B
+
+> 本 skill 由 deploy-skill-gen 于 {{GEN_DATE}} 根据探查结果生成。如果环境变了，比如找不到 Pod、路径不存在、换了 namespace，不要临时改命令硬上，而是用 deploy-skill-gen 重新生成本 skill（环境本身有问题时，先跑 remote-ops-audit 检查）。临时改出来的命令没有经过探查验证，容易在正在跑的服务上出错。
+
+## 目标环境
+
+| 项 | 值 |
+|---|---|
+| B | ssh 别名 `{{SSH_HOST}}`，架构 {{B_ARCH}}，{{K3S_VERSION}} |
+| Pod | namespace `{{NS}}`，label `{{SELECTOR}}`{{CONTAINER_NOTE}} |
+| 服务 | 容器内 systemd 服务 `{{SERVICE}}` |
+| 部署产物 | {{TARGET_DESC}} |
+| 持久性 | {{PERSISTENCE_NOTE}} |
+
+## 命令
+
+部署脚本是 `{{SKILL_DIR}}/scripts/deploy.sh`，在任意目录下执行都会先切到 repo 根目录。
+
+| 要做的事 | 命令 |
+|---|---|
+| 部署 | `{{SKILL_DIR}}/scripts/deploy.sh {{LANG}}` |
+| 回滚到上一版 | `{{SKILL_DIR}}/scripts/deploy.sh rollback {{LANG}}` |
+| 看日志 | `{{SKILL_DIR}}/scripts/deploy.sh logs 200` |
+| 看状态 | `{{SKILL_DIR}}/scripts/deploy.sh status` |
+
+## 部署流程
+
+1. **先在本地检查：** `{{CHECK_CMD}}`。能在本地发现的错误不要留到 B 上才发现，因为远程走一轮要编译、传输、重启，又慢又会打断服务。
+2. **执行部署。** 脚本会依次编译、上传并校验、备份旧版本、重启服务、检查服务是否起来，最后打印最近的日志。
+3. **确认跑的是新版本。** 在输出的日志里找启动时打印的版本号（commit 短哈希）。Go 编译时已经通过 `-X main.version` 注入了版本号，Python 的版本号写在源码目录下的 `VERSION` 文件里。如果服务启动时不打印版本号，就建议用户加上，否则没法确认新代码已经生效。
+4. **部署后再观察一会儿。** 执行 `logs 100`，看有没有启动之后才出现的报错。
+
+## 失败时怎么办
+
+- `deploy.sh` 以非 0 退出时，已经打印了 `systemctl status` 和最近 100 行日志，先读这些。
+- **代码问题：** 在本地修改代码，然后重新部署。不要直接改容器里的文件来修 bug，那样 repo 和线上运行的代码就不一致了，下次部署会把修复冲掉。
+- **服务需要先恢复：** 一时修不好又不能让服务停着，就执行 `rollback {{LANG}}`，并告诉用户已经回滚。
+- **环境问题：** 比如找不到 Pod、权限不足、路径不存在，就停下来告诉用户：环境配置有问题建议跑 remote-ops-audit，目标变了建议用 deploy-skill-gen 重新生成。
+
+## 排查命令（都是只读的）
+
+先取当前的 Pod 名。不要写死 Pod 名，Pod 重建后名字会变：
+
+```bash
+ssh {{SSH_HOST}} 'kubectl -n {{NS}} get pods -l {{SELECTOR}} -o name'
+```
+
+然后把下面命令里的 `<pod>` 换成上面取到的名字：
+
+```bash
+ssh {{SSH_HOST}} 'kubectl -n {{NS}} get pods -l {{SELECTOR}} -o wide'
+ssh {{SSH_HOST}} 'kubectl -n {{NS}} exec <pod> {{C_FLAG}}-- systemctl status {{SERVICE}} --no-pager -l'
+ssh {{SSH_HOST}} 'kubectl -n {{NS}} exec <pod> {{C_FLAG}}-- journalctl -u {{SERVICE}} --no-pager --since "10 min ago"'
+ssh {{SSH_HOST}} 'kubectl -n {{NS}} exec <pod> {{C_FLAG}}-- systemctl show {{SERVICE}} -p NRestarts -p ActiveEnterTimestamp'
+ssh {{SSH_HOST}} 'kubectl -n {{NS}} get events --sort-by=.lastTimestamp' | tail -20
+```
+
+几种常见问题先看什么：
+
+- **服务反复重启：** 看 `NRestarts` 和重启前最后几行日志。
+- **起不来：** 看 `systemctl status` 里的退出码。
+- **接口报错：** 按时间段筛日志，`--since` 配合 `--until` 使用。
+
+## 规则
+
+- **远程命令整条用单引号包住。** A 上的 zsh 会在本地展开 `*` 和 `[ ]`，匹配不上时直接报错，命令根本发不到 B。
+- **不用不会退出的命令。** 比如 `logs -f`、`get -w`、`journalctl -f`，它们会让执行卡住。需要持续观察时，隔一会儿执行一次带 `--since` 的命令。
+- **不执行 `kubectl delete / edit / apply / scale`，也不改 Deployment。** 这些操作会重建 Pod 或影响 B 上的其他服务，超出了本 skill 的范围。确实需要时先问用户。
+- **除了部署目标 `{{TARGET_PATH}}`，不修改容器里的其他文件。**
