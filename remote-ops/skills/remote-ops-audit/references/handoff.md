@@ -45,7 +45,7 @@ remote-ops-audit 写，deploy-skill-gen 读（`render_deploy_skill.py --from`）
 | `status` | 是 | `ready` 或 `blocked`，见第 4 节 | — |
 | `blockers` | 是 | 阻塞项的一句话描述，和清单里的 ⛔ 项一一对应；`ready` 时为空数组 | 清单 |
 | `SSH_HOST` | 是 | B 的 SSH 别名 | probe_local 的 `hosts` / 用户提供 |
-| `B_NAME` | 否 | B 给人看的名字，生成的 deploy skill 用它称呼 B；不填时用 `SSH_HOST` | probe_remote 的 `hostname`；SSH 不通时用用户给的名字 |
+| `B_NAME` | 否 | B 给人看的名字，生成的 deploy skill 用它称呼 B | probe_remote 输出的 `hostname` 原值（例如 `k3s-node-2`），不是 SSH 别名；只有 SSH 连不上、拿不到 hostname 时才填 SSH 别名 |
 | `NS`、`SELECTOR` | 是 | Pod 的 namespace 和 label selector（如 `app=myapp`） | probe_remote 的 Pod 列表 |
 | `CONTAINER` | 多容器时 | 容器名；单容器写空字符串 | probe_pod 的 `container_count` |
 | `SERVICE` | 是 | 容器内 systemd 服务名 | probe_pod 的运行中服务 |

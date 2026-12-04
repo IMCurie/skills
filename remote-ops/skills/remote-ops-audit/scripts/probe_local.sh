@@ -79,7 +79,8 @@ cd "$root" || exit 0
 kv root "$root"
 if git rev-parse >/dev/null 2>&1; then
   kv git_head "$(git --no-pager log -1 --format='%h %s' 2>/dev/null | cut -c1-80)"
-  kv git_remote "$(git remote get-url origin 2>/dev/null | sed -E 's#//[^/@]*@#//***@#' || echo none)"
+  remote=$(git remote get-url origin 2>/dev/null) || remote=none
+  kv git_remote "$(printf '%s' "$remote" | sed -E 's#//[^/@]*@#//***@#')"
   FILES=$(git ls-files -co --exclude-standard 2>/dev/null)
 else
   kv git "not a git repo"

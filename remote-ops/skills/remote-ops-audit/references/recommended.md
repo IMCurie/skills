@@ -113,19 +113,27 @@ export PAGER=cat GIT_PAGER=cat SYSTEMD_PAGER=
 ## 4. B 的配置基线
 
 1. **专用用户。** 用一个非 root 的普通用户，A 能用密钥免密 SSH 登录它。
-2. **这个用户不用 sudo 就能执行 kubectl。** 做法是把 k3s.yaml 复制到它的 `~/.kube/config`，权限 600，属主是它自己：
+2. **这个用户不用 sudo 就能执行 kubectl。** 分两步，缺一不可：
 
    ```bash
+   # ① 把 k3s.yaml 复制给这个用户，权限 600，属主是它自己
    sudo mkdir -p /home/<user>/.kube
    sudo cp /etc/rancher/k3s/k3s.yaml /home/<user>/.kube/config
    sudo chown -R <user>: /home/<user>/.kube && sudo chmod 600 /home/<user>/.kube/config
+   # ② 让非交互的 ssh 命令也能读到 KUBECONFIG（login shell 是 bash 时；zsh 写进 ~/.zshenv）
+   sed -i '1i export KUBECONFIG=$HOME/.kube/config  # remote-ops' ~/.bashrc
    ```
 
-   不要依赖环境变量 `KUBECONFIG`。原因：`ssh b 'cmd'` 是非交互执行，Ubuntu 的 `.bashrc` 在这种情况下开头就直接返回，zsh 也不读 `.zshrc`，里面设的变量不会生效。
+   为什么要第 ② 步：k3s 安装时，`/usr/local/bin/kubectl` 是指向 `k3s` 的符号链接（`probe_remote.sh` 的 `kubectl_path` 会显示 `-> .../k3s`）。k3s 自带的 kubectl 在没有 `KUBECONFIG` 时只读 `/etc/rancher/k3s/k3s.yaml`，不读 `~/.kube/config`，所以只做第 ① 步仍然会报 permission denied。
+
+   为什么要写在 `.bashrc` 第一行：`ssh b 'cmd'` 是非交互执行。Debian / Ubuntu 的 bash 在这种情况下仍会读 `~/.bashrc`，但文件开头的 `case $- in *i*)...` 会让它立刻返回，写在这一行之后的设置都不会生效。zsh 非交互时只读 `~/.zshenv`。
+
+   `kubectl_path` 指向独立安装的 kubectl（不是 k3s）时，只做第 ① 步就够了。
 
 3. **探查结果的对应关系：**
-   - `kubectl_access: only via sudo k3s kubectl`：列为缺失项，给出上面的命令。
-   - `kubectl_access: FAILED`：先确认 k3s 在运行（看 `service[k3s]`），再给出上面的命令。
+   - `kubectl_access: only via sudo k3s kubectl`：列为 ⛔。看 `user_kubeconfig` 和 `KUBECONFIG_env`，只给出还缺的那一步：`user_kubeconfig: MISSING` 缺第 ①（通常第 ② 步也缺）；`user_kubeconfig` 已存在但 `KUBECONFIG_env: <unset>` 且 kubectl 是 k3s，缺第 ②。
+   - `kubectl_access: FAILED`：先确认 k3s 在运行（看 `service[k3s]` 或者 `sudo k3s kubectl get nodes`），再按上面处理。
+   - 验证：`ssh <B> kubectl get nodes` 不用 sudo 就能列出节点。
 
 ## 5. 判断规则
 

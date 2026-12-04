@@ -1,0 +1,8 @@
+[Unit]
+Description=pyapp
+[Service]
+WorkingDirectory=/opt/pyapp
+ExecStart=/usr/bin/python3 /opt/pyapp/main.py
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target

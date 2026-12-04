@@ -85,7 +85,7 @@ python3 <skill-dir>/scripts/render_deploy_skill.py --repo . [--set K=V ...] [--l
 - 不传 `--from` 时，脚本会依次找 `.remote-ops/target.json` 和 `.claude/remote-ops/target.json`。交接文件的 `status` 不是 `ready` 时，脚本会直接报错退出。
 - **`--link`：** 让只读自己专属目录的 Agent 也能发现这个 skill。当前 Agent 是 Claude Code，或者 repo 里已经有 `.claude/skills/` 时，加 `--link .claude/skills`；用户要求让其他 Agent 也能用时，按它们的目录添加（例如 `--link .gemini/skills`）。链接是相对路径，repo 被别人 clone 后仍然有效。
 - **旧版迁移：** `.claude/skills/deploy-<服务名>/` 是旧版生成的真实目录时，`--link .claude/skills` 会报冲突。看过差异、用户同意后，加 `--force` 把旧目录换成指向新版的链接。
-- **`CHECK_CMD`：** 部署前在本地运行的检查命令。默认是 `go vet` + `go test`，或者 `compileall` + `ruff`。repo 的 Makefile 里有 test / lint 目标时，用 `--set CHECK_CMD="make test"` 换成更贴合项目的命令。
+- **`CHECK_CMD`：** 部署前在本地运行的检查命令。默认是 `go vet` + `go test`，或者 `compileall` + `ruff`（本机没装 ruff 时自动跳过，不用为此改命令）。repo 的 Makefile 里有 test / lint 目标时，用 `--set CHECK_CMD="make test"` 换成更贴合项目的命令。
 - 容器里没有 sha256sum 或 tar 时，脚本会自动换成 md5sum 校验、逐个文件写入，并在输出里说明。把这些说明转告用户。
 
 脚本遇到缺少必填项、残留占位符、`deploy.sh` 语法错误时会报错退出，不会写出半成品。报错时按提示补上值，然后重跑。

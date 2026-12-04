@@ -14,7 +14,7 @@ description: 只读盘点“在本机（开发机）编译，远程部署到 k3s
 本文件用 A、B 指两个角色。对用户说话、提问和写清单时，一律换成具体名字，不出现“A”“B”：
 
 - **A 的名字：** `probe_local.sh` 输出的 `hostname`。
-- **B 的名字：** `probe_remote.sh` 输出的 `hostname`。第一次提到时带上 SSH 别名和 IP，例如“k3s-node-2（ssh 别名 b，192.168.1.20）”。第 3 步之前还不知道 hostname 时，先用 SSH 别名或用户给的地址。
+- **B 的名字：** `probe_remote.sh` 输出的 `hostname` 原值，例如 `k3s-node-2`。用户给的 SSH 别名（例如 `b`）是连接用的地址，不是名字。第一次提到时带上别名和 IP，例如“k3s-node-2（ssh 别名 b，192.168.1.20）”。只有第 3 步之前、或者 SSH 连不上拿不到 hostname 时，才暂时用 SSH 别名称呼它。
 - **还都不知道时**（比如第 1 步之前提问），说“本机”和“k3s 节点”。
 
 B 的名字写进交接文件的 `B_NAME`，生成的 deploy skill 会用它来称呼 B。

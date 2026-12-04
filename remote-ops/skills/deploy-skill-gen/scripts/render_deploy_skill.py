@@ -123,7 +123,9 @@ def build_values(handoff, pairs):
     else:
         v["TARGET_PATH"] = v["REMOTE_SRC"]
         v["TARGET_DESC"] = f"Python 源码目录 `{v['REMOTE_SRC']}`（来自本地 `{v['PY_SRC']}`）"
-        v.setdefault("CHECK_CMD", f"python3 -m compileall -q {v['PY_SRC']} && ruff check {v['PY_SRC']}")
+        # .pyc 写到临时目录，不弄脏 repo；本机没装 ruff 时跳过并提示，而不是让检查直接失败
+        v.setdefault("CHECK_CMD", f"PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m compileall -q {v['PY_SRC']} && "
+                                  f"if command -v ruff >/dev/null; then ruff check {v['PY_SRC']}; else echo '未安装 ruff，跳过'; fi")
     if yes(v["PERSISTENT"]):
         v["PERSISTENCE_NOTE"] = "部署目标在持久卷上，Pod 重建后仍然保留"
     else:

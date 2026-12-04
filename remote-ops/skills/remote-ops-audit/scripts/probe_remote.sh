@@ -37,7 +37,7 @@ main() {
   for t in kubeadm microk8s k0s rke2; do command -v "$t" >/dev/null 2>&1 && kv other_distro "$t"; done
   f=/etc/rancher/k3s/k3s.yaml
   [ -e "$f" ] && kv k3s_yaml "$(stat -c '%a %U:%G' "$f")"
-  kv kubectl_path "$(command -v kubectl || echo MISSING)"
+  kp=$(command -v kubectl) && kv kubectl_path "$kp -> $(readlink -f "$kp")" || kv kubectl_path MISSING
   if [ -f "$HOME/.kube/config" ]; then kv user_kubeconfig "$(stat -c '%a %U' "$HOME/.kube/config")"; else kv user_kubeconfig "MISSING"; fi
   kv KUBECONFIG_env "${KUBECONFIG-<unset>}"
 
