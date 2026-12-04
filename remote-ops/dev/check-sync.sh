@@ -4,7 +4,7 @@ set -u
 cd "$(dirname "$0")/../skills" || exit 1
 rc=0
 for f in scripts/probe_pod.sh references/handoff.md; do
-  if cmp -s "remote-ops-audit/$f" "deploy-skill-gen/$f"; then echo "ok    $f"
+  if cmp -s "remote-ops-doctor/$f" "ops-skill-gen/$f"; then echo "ok    $f"
   else echo "DIFF  $f"; rc=1; fi
 done
 exit $rc

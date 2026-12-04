@@ -1,13 +1,13 @@
 ---
-name: remote-ops-audit
-description: 只读盘点“在本机（开发机）编译，远程部署到 k3s 节点上 Pod 内的 systemd 服务”这条链路的环境。探查本机的工具链和 shell、当前 repo，并经 SSH 探查 k3s 节点的 kubectl 权限、目标 Pod，以及节点本机上各服务共用的 MySQL 库里属于本服务的表；对照推荐基线输出“就绪 / 阻塞 / 建议 / 风险”清单，同时写出交接文件 .remote-ops/target.json 供 deploy-skill-gen 使用。适用于：准备或检查从开发机远程部署、调试 k3s 里服务的环境；问本机要装什么、配什么；检查远程节点或 Pod 的情况；要一份配置清单；deploy-skill-gen 提示缺少目标信息。
+name: remote-ops-doctor
+description: 只读诊断“在本机（开发机）编译，远程部署到 k3s 节点上 Pod 内的 systemd 服务”这条链路的环境。探查本机的工具链和 shell、当前 repo，并经 SSH 探查 k3s 节点的 kubectl 权限、目标 Pod，以及节点本机上各服务共用的 MySQL 库里属于本服务的表；对照推荐基线输出“就绪 / 阻塞 / 建议 / 风险”清单，同时写出交接文件 .remote-ops/target.json 供 ops-skill-gen 使用。适用于：准备或检查从开发机远程部署、调试 k3s 里服务的环境，做一次环境体检；问本机要装什么、配什么；检查远程节点或 Pod 的情况；要一份配置清单；ops-skill-gen 提示缺少目标信息。
 ---
 
-# 远程部署环境盘点
+# 远程部署环境诊断
 
 场景：A 是 Linux 开发和编译机，Agent 在 A 上运行。B 是同一内网的 Linux k3s 节点，业务服务跑在 B 的某个 Pod 里，由容器内的 systemd 管理。目标链路是：A 编译 → 把产物推进 Pod → 容器内 `systemctl restart` → 看 journald 日志 → debug。
 
-审计回答两个问题：现在是什么样？还差什么，怎么补？
+诊断回答两个问题：现在是什么样？还差什么，怎么补？
 
 ## 称呼
 
@@ -19,7 +19,7 @@ description: 只读盘点“在本机（开发机）编译，远程部署到 k3s
 
 B 的名字写进交接文件的 `B_NAME`，生成的运维 skill 会用它来称呼 B。
 
-`<skill-dir>` 指本文件所在的目录。不同 Agent 的安装位置不同，例如 `~/.agents/skills/remote-ops-audit/`，或者插件缓存目录。
+`<skill-dir>` 指本文件所在的目录。不同 Agent 的安装位置不同，例如 `~/.agents/skills/remote-ops-doctor/`，或者插件缓存目录。
 
 ## 原则
 
@@ -30,7 +30,7 @@ B 的名字写进交接文件的 `B_NAME`，生成的运维 skill 会用它来�
 
 ## 需要用户提供的信息
 
-用户第一次发起审计时，往往只说一句“检查一下部署环境”。先跑完第 1 步，再对照下表决定要不要问：
+用户第一次发起诊断时，往往只说一句“检查一下部署环境”。先跑完第 1 步，再对照下表决定要不要问：
 
 | 信息 | 是否必需 | 用户没给时怎么得到 |
 |---|---|---|
@@ -75,7 +75,7 @@ bash <skill-dir>/scripts/probe_local.sh
 
 输出包括：A 的 hostname（之后用它称呼 A）、系统和 shell；各工具是否已装及版本；Go 环境；当前进程的环境变量，以及从零启动的非交互 zsh 能读到什么；`~/.ssh/config` 中各 Host 解析后的配置；repo 的语言和入口；repo 里已有的 systemd unit、Dockerfile、k8s 清单、部署脚本、已生成的运维 skill 和交接文件。
 
-repo 里已有 `.remote-ops/target.json` 时，读一下它的 `audited_at` 和 `status`。这次审计的结果会覆盖它，在清单里注明和上次相比哪些变了。
+repo 里已有 `.remote-ops/target.json` 时，读一下它的 `audited_at` 和 `status`。这次诊断的结果会覆盖它，在清单里注明和上次相比哪些变了。
 
 **完成标准：** 拿到了 repo 的语言和入口，以及 B 的候选别名（或者确认需要向用户要地址）。
 
@@ -93,7 +93,7 @@ ssh -o BatchMode=yes -o ConnectTimeout=5 <B> true
 | `Permission denied` | 免密登录还没配好，列为第一个 ⛔ 阻塞项。B、Pod 两部分标 ❔，直接跳到第 5 步 |
 | 超时或连接被拒绝 | 网络或 sshd 有问题，同样列为 ⛔，跳到第 5 步 |
 
-整个审计只用密钥登录，`BatchMode=yes` 保持不变。密码登录和 sshpass 不在方案内。
+整个诊断只用密钥登录，`BatchMode=yes` 保持不变。密码登录和 sshpass 不在方案内。
 
 ### 3. 探查 B
 
@@ -155,17 +155,17 @@ ssh <B> "bash -s -- <namespace> <pod> [服务名] [容器名]" < <skill-dir>/scr
 
 ### 6. 写交接文件，展示清单
 
-写文件前，告诉用户会写下面两个文件。它们是审计唯一会写的文件，都在 A 本地的 repo 里：
+写文件前，告诉用户会写下面两个文件。它们是诊断唯一会写的文件，都在 A 本地的 repo 里：
 
 - `.remote-ops/target.json`：按 `references/handoff.md` 填写。SSH 连不上时也要写，`status` 填 `blocked`。
 - `.remote-ops/audit.md`：第 5 步写好的清单原文。
 
 然后把清单展示给用户。清单的“下一步”指向哪里：
 
-- `status` 为 `ready`：对 Agent 说“为这个 repo 生成部署 skill”。deploy-skill-gen 会读交接文件，不用再探查一遍。
-- `status` 为 `blocked`：按阻塞项逐个修复，然后重新跑一次审计。
+- `status` 为 `ready`：对 Agent 说“为这个 repo 生成运维 skill”。ops-skill-gen 会读交接文件，不用再探查一遍。
+- `status` 为 `blocked`：按阻塞项逐个修复，然后重新跑一次诊断。
 
-repo 根目录已经有 AGENTS.md、CLAUDE.md 这类 Agent 指令文件，而且其中写了部署方式时，在“风险”里指出它们可能和将来生成的运维 skill 冲突，由用户决定要不要改。审计不修改这些文件。
+repo 根目录已经有 AGENTS.md、CLAUDE.md 这类 Agent 指令文件，而且其中写了部署方式时，在“风险”里指出它们可能和将来生成的运维 skill 冲突，由用户决定要不要改。诊断不修改这些文件。
 
 ## 文件
 

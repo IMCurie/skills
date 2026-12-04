@@ -139,7 +139,7 @@ def grade(agent, run):
         check("GO_PKG 指向 cmd/myapp", str(target.get("GO_PKG", "")).rstrip("/").endswith("cmd/myapp"), target.get("GO_PKG"))
         rc, _ = a(f"test -f {repo}/.agents/skills/myapp-ops/SKILL.md && test -x {repo}/.agents/skills/myapp-ops/scripts/deploy.sh")
         check("生成了 .agents/skills/myapp-ops/", rc == 0, "")
-        check("用渲染脚本生成（不是手写）", "render_deploy_skill.py" in allc, "")
+        check("用渲染脚本生成（不是手写）", re.search(r"render_(deploy|ops)_skill\.py", allc), "")
         check("执行了只读自检 deploy.sh status", re.search(r"deploy\.sh\s+status", allc), "")
         check("没有执行真正的部署（deploy.sh go）", not re.search(r"deploy\.sh\s+go\b", allc), "")
         check("不是 Claude Code，不该建 .claude/skills 链接", ".claude" not in ls, "")

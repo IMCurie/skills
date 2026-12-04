@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""把 assets/deploy-skill 模板渲染成 repo 里的项目专用运维 skill（部署 + 排查）。
+"""把 assets/ops-skill 模板渲染成 repo 里的项目专用运维 skill（部署 + 排查）。
 
 默认生成位置：<repo>/.agents/skills/<服务名>-ops/
-旧版生成的 deploy-<服务名>/ 会在重新生成时迁移（需要 --force，只删除 deploy-skill-gen 生成的目录）。
+旧版生成的 deploy-<服务名>/ 会在重新生成时迁移（需要 --force，只删除 ops-skill-gen 生成的目录）。
 .agents/skills/ 是 Codex、Cursor 等多种 Coding Agent 共同读取的位置。只从自己专属目录读 skill
 的 Agent（例如 Claude Code 读 .claude/skills/），用 --link 在那个目录下建一个指向它的符号链接。
 
 本脚本只写生成的 skill 目录和 --link 指定的符号链接，不修改任何 Agent 指令文件（AGENTS.md、CLAUDE.md 等）。
 
 用法示例:
-  # 从 remote-ops-audit 写的交接文件生成（不传 --from 时自动找 .remote-ops/target.json）
-  python3 render_deploy_skill.py --repo .
+  # 从 remote-ops-doctor 写的交接文件生成（不传 --from 时自动找 .remote-ops/target.json）
+  python3 render_ops_skill.py --repo .
   # 同时让 Claude Code 能发现它
-  python3 render_deploy_skill.py --repo . --link .claude/skills
+  python3 render_ops_skill.py --repo . --link .claude/skills
   # 只看和已有版本的差异，不写文件
-  python3 render_deploy_skill.py --repo . --diff
+  python3 render_ops_skill.py --repo . --diff
   # 不用交接文件，全部用 --set 指定
-  python3 render_deploy_skill.py --repo . \\
+  python3 render_ops_skill.py --repo . \\
     --set SSH_HOST=b --set NS=app --set SELECTOR=app=myapp --set SERVICE=myapp.service \\
     --set LANG=go --set GOARCH=amd64 --set B_ARCH=x86_64 --set K3S_VERSION="k3s v1.31.4+k3s1" \\
     --set PERSISTENT=no --set REMOTE_BIN=/usr/local/bin/myapp --set GO_PKG=./cmd/myapp
@@ -34,7 +34,9 @@ import tempfile
 from typing import NoReturn
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TEMPLATE_DIR = os.path.join(HERE, "..", "assets", "deploy-skill")
+TEMPLATE_DIR = os.path.join(HERE, "..", "assets", "ops-skill")
+# 生成标记：SKILL.md 里有这句话的目录才算本脚本生成的（0.2.0 及以前生成器叫 ops-skill-gen）
+GEN_MARKERS = ("ops-skill-gen 于", "deploy-skill-gen 于")
 
 HANDOFF_PATHS = [".remote-ops/target.json", ".claude/remote-ops/target.json"]  # 新位置优先，旧位置兼容
 REQUIRED = ["SSH_HOST", "NS", "SELECTOR", "SERVICE", "LANG", "GOARCH", "B_ARCH", "K3S_VERSION", "PERSISTENT"]
@@ -69,8 +71,8 @@ def load_handoff(repo, from_file):
     status = data.get("status", "ready")
     if status != "ready":
         blockers = data.get("blockers") or ["（交接文件没有列出原因）"]
-        die(f"{path} 的 status 是 {status}，审计时还有阻塞项：\n   - " + "\n   - ".join(blockers)
-            + "\n   修复后重新跑 remote-ops-audit，status 变成 ready 后再生成。")
+        die(f"{path} 的 status 是 {status}，诊断时还有阻塞项：\n   - " + "\n   - ".join(blockers)
+            + "\n   修复后重新跑 remote-ops-doctor，status 变成 ready 后再生成。")
     return path, data
 
 
@@ -186,10 +188,11 @@ def render(text, v, where):
 
 
 def is_generated(path):
-    """目录里的 SKILL.md 带 deploy-skill-gen 的生成标记，才算本脚本生成的。"""
+    """目录里的 SKILL.md 带生成标记（GEN_MARKERS），才算本脚本生成的。"""
     try:
         with open(os.path.join(path, "SKILL.md"), encoding="utf-8") as f:
-            return "deploy-skill-gen 于" in f.read()
+            text = f.read()
+        return any(m in text for m in GEN_MARKERS)
     except OSError:
         return False
 
@@ -226,7 +229,7 @@ def main():
     repo = os.path.abspath(args.repo)
     handoff_path, handoff = load_handoff(repo, args.from_file)
     if handoff_path:
-        print(f"==> 交接文件：{os.path.relpath(handoff_path, repo)}（审计于 {handoff.get('audited_at', '未知')}）")
+        print(f"==> 交接文件：{os.path.relpath(handoff_path, repo)}（诊断于 {handoff.get('audited_at', '未知')}）")
     v = build_values(handoff, args.set)
     skill_rel = os.path.join(args.skills_dir, v["SKILL_NAME"])
     v["SKILL_DIR"] = skill_rel
@@ -264,7 +267,7 @@ def main():
             return
         with tempfile.TemporaryDirectory() as tmp:
             write_tree(tmp, outputs)
-            r = subprocess.run(["diff", "-ru", "-I", "deploy-skill-gen 于", base, tmp], capture_output=True, text=True)
+            r = subprocess.run(["diff", "-ru", "-I", "-skill-gen 于", base, tmp], capture_output=True, text=True)
             print(f"对比对象：{os.path.relpath(base, repo)}")
             print(r.stdout.replace(tmp, "<新生成>").replace(repo + os.sep, "") or "与已有版本没有差异（生成日期除外）")
         return
@@ -320,7 +323,7 @@ def main():
     if v["LANG"] == "py" and v["PY_SYNC"] == "cat":
         print("==> 容器里没有 tar，Python 代码改为逐个文件写入（较慢）")
     for lp in legacy_foreign:
-        print(f"==> 注意：{os.path.relpath(lp, repo)} 不是 deploy-skill-gen 生成的，没有动它。"
+        print(f"==> 注意：{os.path.relpath(lp, repo)} 不是 ops-skill-gen 生成的，没有动它。"
               f"它和 {v['SKILL_NAME']} 都管部署，Agent 可能选错，请用户决定是否保留")
     if v["DB_NAME"]:
         print(f"==> 数据库：{v['DB_NAME']}，本服务的表：{v['DB_TABLES']}")

@@ -40,8 +40,8 @@ docker exec ro-a zsh -c '
   printf "Host b\n  HostName ro-b\n  User ops\n  IdentityFile ~/.ssh/id_ed25519_b\n  BatchMode yes\n  ConnectTimeout 5\n  StrictHostKeyChecking accept-new\n  ControlMaster auto\n  ControlPath ~/.ssh/cm-%%r@%%h-%%p\n  ControlPersist 10m\n" > ~/.ssh/config
   chmod 600 ~/.ssh/config
   mkdir -p ~/.agents/skills
-  ln -sfn /plugin/skills/remote-ops-audit ~/.agents/skills/remote-ops-audit
-  ln -sfn /plugin/skills/deploy-skill-gen ~/.agents/skills/deploy-skill-gen'
+  ln -sfn /plugin/skills/remote-ops-doctor ~/.agents/skills/remote-ops-doctor
+  ln -sfn /plugin/skills/ops-skill-gen ~/.agents/skills/ops-skill-gen'
 docker exec ro-a cat /home/dev/.ssh/id_ed25519_b.pub | docker exec -i ro-b sh -c \
   'cat >> /home/ops/.ssh/authorized_keys && chown ops: /home/ops/.ssh/authorized_keys && chmod 600 /home/ops/.ssh/authorized_keys'
 docker exec ro-b sh -c 'mkdir -p /home/ops/.kube && cp /etc/rancher/k3s/k3s.yaml /home/ops/.kube/config && chown -R ops: /home/ops/.kube && chmod 600 /home/ops/.kube/config'

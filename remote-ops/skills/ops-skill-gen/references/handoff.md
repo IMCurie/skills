@@ -1,6 +1,6 @@
 # 交接文件 `.remote-ops/target.json`
 
-remote-ops-audit 写，deploy-skill-gen 读（`render_deploy_skill.py --from`）。两个 skill 各带一份本文件，内容相同。
+remote-ops-doctor 写，ops-skill-gen 读（`render_ops_skill.py --from`）。两个 skill 各带一份本文件，内容相同。
 
 ## 目录
 1. 位置与约定
@@ -11,7 +11,7 @@ remote-ops-audit 写，deploy-skill-gen 读（`render_deploy_skill.py --from`）
 ## 1. 位置与约定
 
 - 路径：repo 根目录下的 `.remote-ops/target.json`。旧版写在 `.claude/remote-ops/target.json`，渲染脚本仍会读取。
-- 同目录下的 `audit.md` 是同一次审计的人读版清单，结构见 remote-ops-audit 的 `assets/report-template.md`。
+- 同目录下的 `audit.md` 是同一次诊断的人读版清单，结构见 remote-ops-doctor 的 `assets/report-template.md`。
 - 只存 SSH 别名，不存 IP、用户名、密钥。每个使用者在自己的 `~/.ssh/config` 里配同名别名。
 - `.remote-ops/` 记录的是某个人某一天的探查结果，建议加进 `.gitignore`。要提交到 git、团队共用的是生成出来的运维 skill（`<服务名>-ops`）。
 - 探查不到的字段不写，不要猜。没用到的语言对应的字段写空字符串。
@@ -41,10 +41,10 @@ remote-ops-audit 写，deploy-skill-gen 读（`render_deploy_skill.py --from`）
 
 小写字段是元信息；大写字段会原样成为生成的 skill 模板的变量。
 
-| 字段 | 必填 | 含义 | 审计从哪里取 |
+| 字段 | 必填 | 含义 | 诊断从哪里取 |
 |---|---|---|---|
 | `schema` | 是 | 固定为 `2` | — |
-| `audited_at` | 是 | 审计日期 `YYYY-MM-DD` | — |
+| `audited_at` | 是 | 诊断日期 `YYYY-MM-DD` | — |
 | `status` | 是 | `ready` 或 `blocked`，见第 4 节 | — |
 | `blockers` | 是 | 阻塞项的一句话描述，和清单里的 ⛔ 项一一对应；`ready` 时为空数组 | 清单 |
 | `SSH_HOST` | 是 | B 的 SSH 别名 | probe_local 的 `hosts` / 用户提供 |
@@ -77,4 +77,4 @@ remote-ops-audit 写，deploy-skill-gen 读（`render_deploy_skill.py --from`）
 
 数据库字段不影响 `status`：数据库连不上、权限不够都只是 ⚠️，部署照样可以进行。
 
-SSH 连不上时也要写这个文件：只写已知字段，`status` 写 `blocked`。deploy-skill-gen 读到 `blocked` 会把 `blockers` 原样告诉用户并停下，不会生成跑不通的 skill。
+SSH 连不上时也要写这个文件：只写已知字段，`status` 写 `blocked`。ops-skill-gen 读到 `blocked` 会把 `blockers` 原样告诉用户并停下，不会生成跑不通的 skill。

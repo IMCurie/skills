@@ -20,7 +20,7 @@
   - Python：把代码 tar 打包，经管道解压进容器，解压前先备份目录。
 - **重启：** 在容器内执行 `systemctl restart <服务名>`。重启的只是服务进程，容器不重启，所以写进容器可写层的文件不会丢。
 - **日志：** 在容器内执行 `journalctl -u <服务名>`。服务的输出进的是容器里的 journald，`kubectl logs` 只能看到 systemd 自己的输出。
-- **统一入口：** 以上步骤全部封装在 deploy-skill-gen 生成的项目专用运维 skill 里，路径是 `.agents/skills/<服务名>-ops/scripts/deploy.sh`。`.agents/skills/` 是多种 Coding Agent 共同读取的位置。Agent 只调用这个脚本，不自己拼多层引号的命令。
+- **统一入口：** 以上步骤全部封装在 ops-skill-gen 生成的项目专用运维 skill 里，路径是 `.agents/skills/<服务名>-ops/scripts/deploy.sh`。`.agents/skills/` 是多种 Coding Agent 共同读取的位置。Agent 只调用这个脚本，不自己拼多层引号的命令。
 
 ## 2. A 的 CLI 基线
 

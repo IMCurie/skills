@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 由 deploy-skill-gen 于 {{GEN_DATE}} 生成，变量为当时探查到的实际值。本机和 {{B_NAME}} 都是 Linux。
+# 由 ops-skill-gen 于 {{GEN_DATE}} 生成，变量为当时探查到的实际值。本机和 {{B_NAME}} 都是 Linux。
 # 本机编译 -> 推进 {{B_NAME}} 上 Pod 的容器里 -> 容器内 systemctl 重启服务 -> 看日志
 # 默认通过 ssh 在 {{B_NAME}} 上执行 kubectl；若本机已配好 kubectl，运行时设 KUBE_HOST= 改用本地。
 # 任意目录下执行都会先切到 repo 根目录。子命令见文件末尾的 usage，或执行 deploy.sh help。
@@ -333,7 +333,7 @@ DB_SNAP_DIR='$HOME/.remote-ops/db-snapshots/{{SERVICE_SLUG}}'   # 快照存在�
 DB_OUT_MAX=20000
 
 need_db() {
-  [[ -n "$DB_NAME" ]] || die "本服务不涉及数据库（生成时没有确定本服务的表）。确实要用时，先跑 remote-ops-audit 确定本服务的表，再重新生成"
+  [[ -n "$DB_NAME" ]] || die "本服务不涉及数据库（生成时没有确定本服务的表）。确实要用时，先跑 remote-ops-doctor 确定本服务的表，再重新生成"
 }
 # 在 DB_SSH 上执行 mysql；参数逐个转义，stdin 透传（导入 SQL 文件用）
 dbq() { ssh "$DB_SSH" "mysql $(printf '%q ' "$@")"; }
