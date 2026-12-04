@@ -1,0 +1,46 @@
+# 数据库：库 {{DB_NAME}}
+
+`D` 是 `{{SKILL_DIR}}/scripts/deploy.sh`。
+
+- **在哪：** {{B_NAME}} 本机上的 MySQL（5.7 / 8.0），不在 Pod 里。命令通过 `ssh {{SSH_HOST}}` 在那台机器上执行 `mysql`，账号密码来自那台机器上登录用户的 `~/.my.cnf`，不经过本机，也不在 repo 里。
+- **共用：** 所有服务的表都在 `{{DB_NAME}}` 这一个库里。本服务的表是 `{{DB_TABLES}}`。查询可以查任何表（排查时可能要看关联的表）；写操作只能动本服务的表。
+- **环境：** 开发 / 测试环境。但同事和其他服务也在用这个库，写操作仍然要先问用户。
+
+## 查数据
+
+```bash
+D db "SELECT * FROM <表> ORDER BY id DESC LIMIT 20"
+D db "SELECT status, COUNT(*) FROM <表> GROUP BY status"
+D db "SHOW CREATE TABLE <表>"
+D db "EXPLAIN SELECT …"
+D db-tables                         # 本服务各表的精确行数
+```
+
+- 只接受一条 `SELECT` / `SHOW` / `DESCRIBE` / `EXPLAIN` / `WITH`（`WITH` 需要 MySQL 8.0），在只读事务里执行。写语句会被数据库拒绝（`Cannot execute statement in a READ ONLY transaction`）。
+- 结果超过 20000 字节会截断。大表一定加 `LIMIT`，或者先用 `COUNT(*)` 看规模。
+- 整条 SQL 用双引号包住；SQL 里的字符串用单引号，例如 `D db "SELECT * FROM t WHERE name = 'x'"`。
+
+排查数据相关的问题时，先确认是数据问题还是代码问题：用 `D api` 看接口返回，用 `D db` 查对应的记录。如果数据是对的、返回不对，就是代码问题；如果数据本身就不对（缺数据、状态不对），再看数据是怎么写进去的。
+
+## 改数据（都要加 --write）
+
+| 要做的事 | 命令 | 做了什么 |
+|---|---|---|
+| 导入 mock 数据 | `D db-mock --write <文件>` | 快照 → 检查文件只写本服务的表 → 导入 |
+| 恢复成干净的种子数据 | `D db-reset --write` | 快照 → 清空本服务的表 → 导入种子数据 |
+| 撤销 | `D db-restore --write [快照名的一部分]` | 先给当前状态做快照 → 恢复到指定快照（默认最近一个） |
+| 手动快照 | `D db-snapshot <名字>` | 只导出本服务的表 |
+
+- **先问用户。** 说明要执行哪条命令、影响哪些表、大概多少行，用户同意后再加 `--write`。
+- **mock 文件：** `{{DB_MOCK_DIR}}` 下的 SQL 文件，不带参数执行 `D db-mock` 可以列出来。需要新的 mock 数据时，在 repo 里新建 SQL 文件再导入，不要临时拼 SQL 写库：文件留在 repo 里，别人可以复用，也能审查。文件里只能写本服务的表；`DROP DATABASE`、`GRANT`、`USE` 这类库级语句会被拒绝。
+- **种子数据：** `{{DB_SEED}}`。`db-reset` 会清空本服务的所有表，包括别人刚造的测试数据，所以要先问用户。
+- **快照：** 存在 {{B_NAME}} 的 `~/.remote-ops/db-snapshots/{{SERVICE_SLUG}}/`，保留最近 20 个。`D db-snapshots` 列出全部。
+- **外键：** `D db-tables` 会提示其他服务的表是否有外键指向本服务的表。有的话，清空本服务的表会让它们的数据失去关联，执行 `db-reset` 前要告诉用户。
+
+## 不在本 skill 范围内
+
+下面这些会影响所有服务，交给用户处理：
+
+- 写其他服务的表，或者清空、重建整个库。
+- 修改表结构（`ALTER TABLE`、加索引）。改表结构应该写成 repo 里的 migration，按项目的迁移流程执行。
+- 创建账号、改权限。

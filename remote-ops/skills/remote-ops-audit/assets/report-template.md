@@ -12,7 +12,7 @@
 -->
 
 > {日期} · {A 名} → {B 名}（ssh 别名 `{SSH_HOST}`，{B 的 IP}）· 目标：`{NS}` / `{SELECTOR}` / `{SERVICE}`
-> **结论：** {✅ 可以生成 deploy skill ｜ ⛔ 还有 N 个阻塞项}
+> **结论：** {✅ 可以生成运维 skill ｜ ⛔ 还有 N 个阻塞项}
 
 ## 1. 阻塞项
 
@@ -52,6 +52,11 @@
 
 - {同上格式}
 
+### 数据库（{B 名} 本机上的 {库名}，所有服务共用）
+
+- 本服务的表：{表名列表，并注明是 repo 里引用到的，还是用户确认的；不涉及数据库就写“本服务不涉及数据库”，下面几项省略}
+- {登录、权限、mysqldump、种子 / mock 文件，同上格式}
+
 ## 4. 风险
 
 只列这次确实探查到的问题，例如部署路径在 overlay 上（Pod 重建后丢失）、cgo、多副本、unit 的 User= 不是 root。没有就写“无”。
@@ -70,6 +75,9 @@
 | LANG | {…} |
 | REMOTE_BIN + GO_PKG 或 REMOTE_SRC + PY_SRC | {…} |
 | GOARCH / PERSISTENT | {…} |
+| API_PORT | {…} |
+| DB_NAME / DB_TABLES | {…，不涉及数据库写“无”} |
+| DB_SEED / DB_MOCK_DIR | {…} |
 
 {未探查到、因此没有写入的字段，及原因}
 

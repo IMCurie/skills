@@ -1,5 +1,7 @@
 #!/bin/bash
-# 搭起 e2e 环境：ro-b（Ubuntu + sshd + k3s，扮演 B）和 ro-a（Ubuntu，扮演 A，hostname dev-01）。
+# 搭起 e2e 环境：ro-b（Ubuntu + sshd + k3s，扮演 B）、ro-db（MySQL 5.7.44，和 ro-b 共用网络，
+# 从 B 看就是本机上的数据库）和 ro-a（Ubuntu，扮演 A，hostname dev-01）。
+# MySQL 5.7 没有 arm64 版本，ro-db 用 amd64 镜像，靠 Docker 的模拟运行；B 上的客户端是 Ubuntu 的 mysql-client 8.0。
 # 初始状态：A 的公钥已授权；B 上 ops 的 ~/.kube/config 已复制但没导出 KUBECONFIG（kubectl 只能 sudo）。
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -11,13 +13,19 @@ docker build -q -f svc/Dockerfile --target go -t ro-svc-go:test repos >/dev/null
 docker build -q -f svc/Dockerfile --target py -t ro-svc-py:test repos >/dev/null
 echo "==> 镜像已构建"
 
-docker rm -f ro-a ro-b >/dev/null 2>&1 || true
+docker rm -f ro-a ro-db ro-b >/dev/null 2>&1 || true
 docker volume rm ro-b-rancher >/dev/null 2>&1 || true
 docker network create ro-net >/dev/null 2>&1 || true
 docker run -d --name ro-b --hostname k3s-node-2 --network ro-net --privileged --cgroupns=host \
   -v ro-b-rancher:/var/lib/rancher -v /var/lib/kubelet --tmpfs /run --tmpfs /var/run ro-b:test >/dev/null
 until docker exec ro-b kubectl get nodes 2>/dev/null | grep -q ' Ready'; do sleep 3; done
 for i in go py; do docker save "ro-svc-${i}:test" | docker exec -i ro-b k3s ctr -n k8s.io images import - >/dev/null; done
+docker run -d --name ro-db --network container:ro-b --platform linux/amd64 \
+  -e MYSQL_ROOT_PASSWORD=root-dev-pw -v "$PWD/b/db-init.sql:/docker-entrypoint-initdb.d/init.sql:ro" \
+  mysql:5.7.44 --skip-name-resolve --bind-address=0.0.0.0 --character-set-server=utf8mb4 >/dev/null
+until docker exec ro-db mysql -uroot -proot-dev-pw -N -e 'SELECT COUNT(*) FROM appdb.pyapp_notes' 2>/dev/null | grep -q 2; do sleep 3; done
+docker exec ro-b sh -c 'printf "[client]\nhost=127.0.0.1\nuser=ops\npassword=ops-dev-pw\n" > /home/ops/.my.cnf && chown ops: /home/ops/.my.cnf && chmod 600 /home/ops/.my.cnf'
+echo "==> ro-db：MySQL 5.7.44 就绪，库 appdb（myapp / pyapp / billing 的表）"
 docker exec -i ro-b kubectl apply -f - < workloads.yaml >/dev/null
 until [ "$(docker exec ro-b kubectl -n app get pods --no-headers 2>/dev/null | grep -c ' Running')" = 3 ]; do sleep 3; done
 echo "==> ro-b：k3s 就绪，3 个 Pod Running"

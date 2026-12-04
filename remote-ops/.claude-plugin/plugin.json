@@ -1,6 +1,17 @@
 {
   "name": "remote-ops",
-  "version": "0.2.0",
-  "description": "从 A 机器远程编译、部署、重启和调试 B 上 k3s Pod 内由 systemd 管理的服务：盘点 A、repo 与 B 的环境并给出配置清单，再为 repo 生成项目专用的 deploy skill。遵循 Agent Skills 规范，可用于多种 Coding Agent。",
-  "keywords": ["k3s", "kubernetes", "systemd", "deploy", "ssh", "remote", "go", "python"]
+  "version": "0.3.0",
+  "description": "在开发机上远程部署、调试 k3s 节点上 Pod 内由 systemd 管理的服务：盘点开发机、repo 与 k3s 节点（含节点本机的共用 MySQL）的环境并给出配置清单，再为 repo 生成项目专用的运维 skill（部署、回滚、看日志、调接口、查库、导 mock 数据）。遵循 Agent Skills 规范，可用于多种 Coding Agent。",
+  "keywords": [
+    "k3s",
+    "kubernetes",
+    "systemd",
+    "deploy",
+    "debug",
+    "mysql",
+    "ssh",
+    "remote",
+    "go",
+    "python"
+  ]
 }

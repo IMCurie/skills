@@ -19,14 +19,33 @@ PY_SRC='{{PY_SRC}}'               # 本地 Python 源码目录
 GOARCH=${GOARCH:-{{GOARCH}}}      # {{B_NAME}} 的架构
 SUM_CMD='{{SUM_CMD}}'             # 容器里用来校验上传结果的命令；为空表示容器里没有，跳过校验
 PY_SYNC='{{PY_SYNC}}'             # Python 同步方式：tar（容器有 tar）或 cat（逐个文件写入）
+API_PORT=${API_PORT:-{{API_PORT}}}  # 服务监听的端口（探查自服务进程的 socket），api 子命令用
 WAIT=${WAIT:-3}                   # 重启后等几秒再检查状态
+# 数据库：{{B_NAME}} 本机上的 MySQL 5.7 / 8.0（不在 Pod 里），所有服务的表都在同一个库里
+DB_NAME='{{DB_NAME}}'             # 为空表示本服务不涉及数据库
+DB_TABLES='{{DB_TABLES}}'         # 本服务的表，空格分隔。写操作只允许动这些表
+DB_SEED='{{DB_SEED}}'             # db-reset 清空后导入的种子数据（repo 里的 SQL 文件）
+DB_MOCK_DIR='{{DB_MOCK_DIR}}'     # db-mock 用的 mock 数据目录（repo 里的 SQL 文件）
+DB_SSH=${DB_SSH:-{{SSH_HOST}}}    # 数据库所在机器的 ssh 别名；账号密码来自那台机器上的 ~/.my.cnf
 # ==========================
 
 # 线上版本标记：部署时写入，version 子命令读取
 if [[ $LANG_KIND == go ]]; then VERSION_FILE="$REMOTE_BIN.version"; else VERSION_FILE="$REMOTE_SRC/VERSION"; fi
 
 MODE=${1:-help}
-VERSION=$(git rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M%S)
+# 本地版本：HEAD 短哈希。编译和打包用的是工作区，有未提交的改动（含会被打包的新文件）时
+# 加 -dirty.<改动指纹>：内容不同的两份未提交改动，版本号也不同
+local_version() {
+  local h untracked fp
+  h=$(git rev-parse --short HEAD 2>/dev/null) || { date +%Y%m%d%H%M%S; return; }
+  if [[ $LANG_KIND == go ]]; then untracked=$(git ls-files --others --exclude-standard -- '*.go' ':!*_test.go' go.mod go.sum)
+  else untracked=$(git ls-files --others --exclude-standard -- "$PY_SRC"); fi
+  if git diff --quiet HEAD && [[ -z "$untracked" ]]; then echo "$h"; return; fi
+  fp=$( { git diff HEAD; while IFS= read -r f; do [[ -n "$f" ]] && cat "$f"; done <<<"$untracked"; } | cksum | cut -d' ' -f1)
+  printf '%s-dirty.%06x\n' "$h" "$((fp % 16777216))"
+}
+VERSION=$(local_version)
+DEPLOYER="$(git config user.email 2>/dev/null || id -un)/$(hostname)"
 log() { echo "==> $*"; }
 die() { echo "!! $*" >&2; exit 1; }
 
@@ -42,8 +61,9 @@ kctl() {
 }
 
 C_OPT=(); [[ -n "$CONTAINER" ]] && C_OPT=(-c "$CONTAINER")
-kx()  { local p=$1; shift; kctl -n "$NS" exec    "$p" ${C_OPT[@]+"${C_OPT[@]}"} -- "$@" </dev/null; }  # 不带 stdin
-kxi() { local p=$1; shift; kctl -n "$NS" exec -i "$p" ${C_OPT[@]+"${C_OPT[@]}"} -- "$@"; }             # 带 stdin（传文件）
+# --quiet 去掉 kubectl 自己的提示（例如 Pod 有 init 容器时的 Defaulted container…），报错和退出码照常
+kx()  { local p=$1; shift; kctl -n "$NS" exec --quiet    "$p" ${C_OPT[@]+"${C_OPT[@]}"} -- "$@" </dev/null; }  # 不带 stdin
+kxi() { local p=$1; shift; kctl -n "$NS" exec --quiet -i "$p" ${C_OPT[@]+"${C_OPT[@]}"} -- "$@"; }             # 带 stdin（传文件）
 
 find_pods() {
   PODS=()
@@ -51,11 +71,42 @@ find_pods() {
   while IFS= read -r p; do [[ -n "$p" ]] && PODS+=("$p"); done < <(kctl -n "$NS" get pods -l "$SELECTOR" \
     --field-selector=status.phase=Running -o name)
   [[ ${#PODS[@]} -gt 0 ]] || die "没找到 Running 的 Pod：-n $NS -l $SELECTOR（执行 $0 pods 看全部 Pod）"
+  if [[ -n "${POD:-}" ]]; then  # POD=<名字的一部分>：只针对这一个 Pod
+    local keep=()
+    for p in "${PODS[@]}"; do [[ $p == *"$POD"* ]] && keep+=("$p"); done
+    [[ ${#keep[@]} -gt 0 ]] || die "没有名字包含 '$POD' 的 Running Pod（执行 $0 pods 看全部 Pod）"
+    PODS=("${keep[@]}")
+  fi
   log "目标 Pod：${PODS[*]}"
 }
 
 # 对每个 Running 的 Pod 执行同一个函数
 each_pod() { find_pods; local pod; for pod in "${PODS[@]}"; do "$@" "$pod"; done; }
+
+# 线上版本标记：第 1 行版本，第 2 行部署人，第 3 行部署时间
+write_marker() { printf '%s\n%s\n%s\n' "$VERSION" "$DEPLOYER" "$(date '+%F %T %Z')" | kxi "$1" sh -c "cat > '$VERSION_FILE'"; }
+read_marker()  { kx "$1" cat "$VERSION_FILE" 2>/dev/null || true; }
+
+# 线上跑的是别人部署的、本地 git 历史里没有的代码时（同事没推送的提交、同事带未提交改动的构建），
+# 部署会把它覆盖掉。先停下来让用户确认。自己反复部署未提交的改动不受影响。
+check_overwrite() {
+  [[ "${OVERWRITE:-}" == 1 ]] && return 0
+  local pod m remote by base foreign=()
+  for pod in "${PODS[@]}"; do
+    m=$(read_marker "$pod"); remote=$(sed -n 1p <<<"$m" | tr -d '[:space:]'); by=$(sed -n 2p <<<"$m")
+    [[ -z "$remote" || "$remote" == "$VERSION" ]] && continue
+    base=${remote%%-dirty*}
+    if [[ $remote == *-dirty* ]]; then
+      [[ -z "$by" || "$by" == "$DEPLOYER" ]] && continue
+    elif git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
+      continue
+    fi
+    foreign+=("$pod：$remote（${by:-部署人未知}）")
+  done
+  [[ ${#foreign[@]} -eq 0 ]] || die "线上版本不在本地 git 历史里，可能是别人部署的、还没提交或还没推送的代码，这次部署会覆盖它：
+     ${foreign[*]}
+   先告诉用户；用户确认要覆盖时执行：OVERWRITE=1 $0 $LANG_KIND"
+}
 
 restart_svc() {
   local pod=$1
@@ -98,6 +149,7 @@ deploy_go() {
     go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o dist/app "$GO_PKG"
   local sum=""; [[ -n "$SUM_CMD" ]] && sum=$("$SUM_CMD" dist/app | cut -d' ' -f1)
   find_pods
+  check_overwrite
   clear_prev
   local pod
   for pod in "${PODS[@]}"; do
@@ -112,7 +164,7 @@ deploy_go() {
     # 先备份，再用 mv 原子替换（直接覆盖正在运行的二进制会报 Text file busy）
     kx "$pod" sh -c "[ -f '$REMOTE_BIN' ] && cp -f '$REMOTE_BIN' '$REMOTE_BIN.prev'; \
       [ -f '$VERSION_FILE' ] && cp -f '$VERSION_FILE' '$VERSION_FILE.prev'; mv -f '$REMOTE_BIN.new' '$REMOTE_BIN'"
-    echo "$VERSION" | kxi "$pod" sh -c "cat > '$VERSION_FILE'"
+    write_marker "$pod"
     restart_svc "$pod"
   done
   log "完成，版本 $VERSION"
@@ -122,6 +174,7 @@ deploy_py() {
   log "语法检查（用本机的 python3）"
   PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m compileall -q "$PY_SRC"   # .pyc 不写进 repo
   find_pods
+  check_overwrite
   clear_prev
   local pod
   for pod in "${PODS[@]}"; do
@@ -139,7 +192,7 @@ deploy_py() {
         kxi "$pod" sh -c "mkdir -p \"\$(dirname '$REMOTE_SRC/$f')\" && cat > '$REMOTE_SRC/$f'" < "$PY_SRC/$f"
       done < <(cd "$PY_SRC" && find . -type f -not -path '*/__pycache__/*' -not -path './.venv/*' -not -path './.git/*')
     fi
-    echo "$VERSION" | kxi "$pod" sh -c "cat > '$VERSION_FILE'"
+    write_marker "$pod"
     restart_svc "$pod"
   done
   log "完成，版本 $VERSION"
@@ -174,10 +227,10 @@ show_status() {
 }
 
 show_version() {
-  local pod=$1 remote dirty=""
-  remote=$(kx "$pod" cat "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]') || true
-  git diff --quiet HEAD 2>/dev/null || dirty="（本地有未提交的改动）"
-  echo "[$pod] 线上版本：${remote:-未知（没有版本标记：还没用本脚本部署过，或者已回滚到首次部署之前）}；本地 HEAD：$VERSION$dirty"
+  local pod=$1 m remote who
+  m=$(read_marker "$pod"); remote=$(sed -n 1p <<<"$m" | tr -d '[:space:]')
+  who=$(sed -n '2,3p' <<<"$m" | paste -sd ' ' -)
+  echo "[$pod] 线上版本：${remote:-未知（没有版本标记：还没用本脚本部署过，或者已回滚到首次部署之前）}${who:+（$who 部署）}；本地：$VERSION（-dirty 表示有未提交的改动）"
   if [[ -n "$remote" && "$remote" == "$VERSION" ]]; then echo "[$pod] 一致"; else echo "[$pod] 不一致"; fi
 }
 
@@ -192,6 +245,217 @@ show_grep()  {
   # grep 在本机执行，容器里不需要有 grep
   kx "$1" journalctl -u "$SERVICE" --no-pager --since "$SINCE" | grep -i -- "$PATTERN" || echo "（没有匹配）"
 }
+# ---------- 调服务接口 ----------
+# 优先在 {{B_NAME}} 上用 curl 访问 Pod IP：业务容器里常常没有 curl。
+# 不行时在容器里访问 127.0.0.1，依次用 curl、python3、wget。API_VIA=node|pod 可以强制走某一条路。
+API_FAILED=0
+API_PY='import sys, urllib.request as u
+m, url, body, hdr, ctype = sys.argv[1:6]
+r = u.Request(url, data=body.encode() if body else None, method=m)
+if hdr:
+    k, _, v = hdr.partition(":"); r.add_header(k.strip(), v.strip())
+if body:
+    r.add_header("Content-Type", ctype)
+try:
+    resp = u.urlopen(r, timeout=10)
+except u.HTTPError as e:
+    resp = e
+print("HTTP", resp.getcode(), resp.reason)
+print(str(resp.headers).strip()); print()
+print(resp.read().decode(errors="replace"))'
+
+call_api() {
+  local pod=$1 path=$API_PATH out rc=0 via=${API_VIA:-auto} tool ip
+  [[ $path == /* ]] || path="/$path"
+  local copts=(-sS -i --max-time 10 -X "$API_METHOD")
+  [[ -n "${API_HEADER:-}" ]] && copts+=(-H "$API_HEADER")
+  [[ -n "$API_BODY" ]] && copts+=(-H "Content-Type: $API_CTYPE" --data-binary "$API_BODY")
+
+  if [[ $via != pod && -n "$KUBE_HOST" ]] && ssh "$KUBE_HOST" 'command -v curl' >/dev/null 2>&1; then
+    ip=$(kctl -n "$NS" get "$pod" -o jsonpath='{.status.podIP}')
+    log "[$pod] $API_METHOD http://$ip:$API_PORT$path（在 {{B_NAME}} 上用 curl）"
+    out=$(ssh "$KUBE_HOST" "curl $(printf '%q ' "${copts[@]}" "http://$ip:$API_PORT$path")" 2>&1) || rc=$?
+  elif [[ $via == node ]]; then
+    die "API_VIA=node 需要 {{B_NAME}} 上有 curl，且 KUBE_HOST 不为空"
+  else
+    tool=$(kx "$pod" sh -c 'for t in curl python3 wget; do command -v $t >/dev/null 2>&1 && { echo $t; exit; }; done' 2>/dev/null) || true
+    local url="http://127.0.0.1:$API_PORT$path"
+    if [[ -z "$tool" ]]; then
+      if [[ $via == pod ]]; then die "容器里没有 curl / python3 / wget，没法在容器里调用接口。去掉 API_VIA=pod，改走 {{B_NAME}}"
+      else die "{{B_NAME}} 上没有 curl，容器里也没有 curl / python3 / wget，没法调用接口。在 {{B_NAME}} 上装 curl 即可"; fi
+    fi
+    log "[$pod] $API_METHOD $url（在容器里用 $tool）"
+    case "$tool" in
+      curl)    out=$(kx "$pod" curl "${copts[@]}" "$url" 2>&1) || rc=$? ;;
+      python3) out=$(kx "$pod" python3 -c "$API_PY" "$API_METHOD" "$url" "$API_BODY" "${API_HEADER:-}" "$API_CTYPE" 2>&1) || rc=$? ;;
+      wget)    [[ $API_METHOD == GET && -z "$API_BODY" && -z "${API_HEADER:-}" ]] \
+                 || die "容器里只有 wget，只支持不带请求头的 GET；在 {{B_NAME}} 上装 curl 后改走节点"
+               out=$(kx "$pod" wget -qS -O- "$url" 2>&1) || rc=$? ;;
+    esac
+  fi
+  printf '%s\n' "${out:0:20000}"
+  [[ ${#out} -le 20000 ]] || echo "…（已截断，共 ${#out} 字节）"
+  if [[ $rc -ne 0 ]]; then
+    API_FAILED=1
+    log "[$pod] 请求失败（退出码 $rc）。连不上时先看 $0 status 服务是否在跑、端口是不是 $API_PORT"
+  fi
+}
+
+api_cmd() {
+  shift
+  local write=0 m
+  [[ ${1:-} == --write ]] && { write=1; shift; }
+  m=$(printf '%s' "${1:-}" | tr '[:lower:]' '[:upper:]')
+  case "$m" in
+    GET|HEAD|OPTIONS|POST|PUT|PATCH|DELETE) API_METHOD=$m; shift ;;
+    *) API_METHOD=GET ;;
+  esac
+  [[ -n "${1:-}" ]] || die "用法: $0 api [--write] [方法] <路径> [请求体]，例如 $0 api /healthz"
+  API_PATH=$1; API_BODY=${2:-}
+  API_CTYPE=${API_CTYPE:-application/json}
+  [[ -n "$API_PORT" ]] || die "不知道服务端口（生成时没探查到）。这样指定：API_PORT=8080 $0 api $API_PATH"
+  local writes=0
+  if [[ $API_METHOD != GET && $API_METHOD != HEAD && $API_METHOD != OPTIONS ]]; then
+    writes=1
+    [[ $write == 1 ]] || die "$API_METHOD 可能改动线上数据。先向用户说明要调用什么、会改什么，用户同意后加 --write：$0 api --write $API_METHOD $API_PATH ..."
+  fi
+  find_pods
+  if [[ $writes == 1 ]]; then
+    # 写请求只发一次，不在每个副本上重复
+    [[ ${#PODS[@]} -eq 1 ]] || { PODS=("${PODS[0]}"); log "写请求只发给一个 Pod：${PODS[0]}（POD=<名字> 可以指定）"; }
+  fi
+  local pod; for pod in "${PODS[@]}"; do call_api "$pod"; done
+  [[ $API_FAILED == 0 ]]
+}
+
+# ---------- 数据库 ----------
+DB_SNAP_DIR='$HOME/.remote-ops/db-snapshots/{{SERVICE_SLUG}}'   # 快照存在数据库那台机器上（由远端 shell 展开）
+DB_OUT_MAX=20000
+
+need_db() {
+  [[ -n "$DB_NAME" ]] || die "本服务不涉及数据库（生成时没有确定本服务的表）。确实要用时，先跑 remote-ops-audit 确定本服务的表，再重新生成"
+}
+# 在 DB_SSH 上执行 mysql；参数逐个转义，stdin 透传（导入 SQL 文件用）
+dbq() { ssh "$DB_SSH" "mysql $(printf '%q ' "$@")"; }
+in_list() { local t out=""; for t in $DB_TABLES; do out+="${out:+,}'$t'"; done; echo "$out"; }
+is_own_table() { [[ " $DB_TABLES " == *" $1 "* ]]; }
+print_capped() {
+  printf '%s\n' "${1:0:$DB_OUT_MAX}"
+  [[ ${#1} -le $DB_OUT_MAX ]] || echo "…（已截断，共 ${#1} 字节。用 LIMIT 或更具体的 WHERE 缩小结果）"
+}
+
+# 只读查询：只接受一条 SELECT / SHOW / DESCRIBE / EXPLAIN，并在只读事务里执行
+db_query() {
+  need_db
+  local sql=${1:-} kw out rc=0
+  [[ -n "$sql" ]] || die "用法: $0 db \"SELECT … LIMIT 20\""
+  sql=$(sed -E 's/[[:space:]]*;[[:space:]]*$//' <<<"$sql")
+  [[ $sql != *";"* ]] || die "一次只执行一条语句（语句里不能有分号）"
+  kw=$(awk 'NF {print toupper($1); exit}' <<<"$sql")
+  case "$kw" in
+    SELECT|SHOW|DESC|DESCRIBE|EXPLAIN|WITH) ;;
+    *) die "db 只做只读查询（SELECT / SHOW / DESCRIBE / EXPLAIN）。导入数据用 db-mock，清空重来用 db-reset，见 $0 help" ;;
+  esac
+  log "[$DB_NAME] $sql（只读事务）"
+  out=$(dbq --table "$DB_NAME" -e "SET SESSION TRANSACTION READ ONLY; START TRANSACTION READ ONLY; $sql; ROLLBACK" 2>&1) || rc=$?
+  print_capped "$out"
+  return $rc
+}
+
+db_tables() {
+  need_db
+  log "[$DB_NAME] 本服务的表（行数是精确计数）"
+  local t sql=""
+  for t in $DB_TABLES; do sql+="${sql:+ UNION ALL }SELECT '$t' AS 表, COUNT(*) AS 行数 FROM \`$t\`"; done
+  dbq --table "$DB_NAME" -e "$sql"
+  log "库里其他服务的表（只读，写操作不允许动）：$(dbq -N "$DB_NAME" -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME' AND table_name NOT IN ($(in_list))") 张"
+  local fk
+  fk=$(dbq -N "$DB_NAME" -e "SELECT CONCAT(table_name,'.',column_name,' -> ',referenced_table_name) FROM information_schema.key_column_usage
+        WHERE table_schema='$DB_NAME' AND referenced_table_name IN ($(in_list)) AND table_name NOT IN ($(in_list))")
+  [[ -z "$fk" ]] || log "注意：其他服务的表有外键引用本服务的表，清空本服务的表会让它们的数据失去关联：$fk"
+}
+
+# 写操作之前的检查：SQL 文件里会被写的表必须都是本服务的表
+check_sql_file() {
+  local f=$1 targets bad=() t
+  [[ -f "$f" ]] || die "找不到 $f（路径相对 repo 根目录）"
+  if grep -qiE '\b(drop|create|alter)[[:space:]]+(database|schema|user)\b|\bgrant\b|\brevoke\b|^[[:space:]]*use[[:space:]]' "$f"; then
+    die "$f 里有库级或账号级的语句（DROP/CREATE DATABASE、GRANT、USE 等），超出本服务的范围"
+  fi
+  # 去掉注释和 ON DUPLICATE KEY UPDATE，再抓关键字后面的表名
+  targets=$(sed -E 's/--.*$//' "$f" | tr '\n' ' ' | sed -E 's#/\*([^*]|\*+[^*/])*\*+/##g; s/on[[:space:]]+duplicate[[:space:]]+key[[:space:]]+update//Ig' \
+    | grep -oiE '\b(insert([[:space:]]+ignore)?([[:space:]]+into)?|replace([[:space:]]+into)?|update([[:space:]]+ignore)?|delete([[:space:]]+ignore)?[[:space:]]+from|truncate([[:space:]]+table)?|alter[[:space:]]+table|drop[[:space:]]+table([[:space:]]+if[[:space:]]+exists)?|create[[:space:]]+table([[:space:]]+if[[:space:]]+not[[:space:]]+exists)?|into[[:space:]]+table|rename[[:space:]]+table)[[:space:]]+`?[A-Za-z0-9_$.`]+' \
+    | awk '{print $NF}' | tr -d '`' | sort -u)
+  for t in $targets; do
+    if [[ $t == *.* ]]; then [[ ${t%%.*} == "$DB_NAME" ]] || { bad+=("$t"); continue; }; t=${t#*.}; fi
+    is_own_table "$t" || bad+=("$t")
+  done
+  [[ ${#bad[@]} -eq 0 ]] || die "$f 会写入不属于本服务的表：${bad[*]}。本服务的表只有：$DB_TABLES"
+  [[ -n "$targets" ]] || log "注意：$f 里没有找到写入语句"
+}
+
+need_write() {
+  [[ $DB_WRITE == 1 ]] || die "$1 会改动库 $DB_NAME 里的数据（这个库所有服务共用）。先告诉用户要做什么、影响哪些表，用户同意后加 --write：$0 $MODE --write ${2:-}"
+}
+
+db_snapshot() {  # 参数：快照名
+  need_db
+  local name f
+  name=$(tr -c 'A-Za-z0-9_-' '_' <<<"${1:-manual}" | sed 's/_*$//')
+  f="$DB_SNAP_DIR/$(date +%Y%m%d-%H%M%S)-$name.sql"
+  log "[$DB_NAME] 快照本服务的表（存到 $DB_SSH 上）"
+  # shellcheck disable=SC2029  # 故意在远端展开 $HOME
+  # 8.0 的 mysqldump 连 5.7 服务端时要关掉列统计（5.7 的 mysqldump 不认识这个选项，所以按需加）
+  ssh "$DB_SSH" "cs=\$(mysqldump --help 2>/dev/null | grep -q column-statistics && echo --column-statistics=0); mkdir -p $DB_SNAP_DIR \
+    && mysqldump \$cs --single-transaction --no-tablespaces --skip-comments $(printf '%q ' "$DB_NAME" $DB_TABLES) > $f \
+    && ls -1t $DB_SNAP_DIR/*.sql | tail -n +21 | xargs -r rm -f && ls -lh $f | awk '{print \$5, \$9}'"
+}
+
+db_snapshots() { need_db; ssh "$DB_SSH" "ls -1t $DB_SNAP_DIR/*.sql 2>/dev/null | head -20" || true; }
+
+db_restore() {  # 参数：快照文件名的一部分（默认最近一个）
+  need_db; need_write db-restore "${1:-}"
+  local f
+  f=$(ssh "$DB_SSH" "ls -1t $DB_SNAP_DIR/*.sql 2>/dev/null | grep -F -- $(printf '%q' "${1:-.sql}") | grep -v before-restore | head -1") || true
+  [[ -n "$f" ]] || die "没有找到快照${1:+（匹配 $1）}。$0 db-snapshots 看全部快照"
+  db_snapshot before-restore
+  log "[$DB_NAME] 恢复快照 $f"
+  ssh "$DB_SSH" "mysql $(printf '%q' "$DB_NAME") < $(printf '%q' "$f")"
+  db_tables
+}
+
+db_reset() {
+  need_db; need_write db-reset
+  [[ -z "$DB_SEED" ]] || check_sql_file "$DB_SEED"
+  db_snapshot before-reset
+  log "[$DB_NAME] 清空本服务的表：$DB_TABLES"
+  local t sql="SET FOREIGN_KEY_CHECKS=0;"
+  for t in $DB_TABLES; do sql+=" TRUNCATE TABLE \`$t\`;"; done
+  dbq "$DB_NAME" -e "$sql SET FOREIGN_KEY_CHECKS=1;"
+  if [[ -n "$DB_SEED" ]]; then
+    log "[$DB_NAME] 导入种子数据 $DB_SEED"
+    dbq "$DB_NAME" < "$DB_SEED" || die "导入失败（上面是 MySQL 的报错），表已清空。恢复到清空之前：$0 db-restore --write before-reset"
+  else
+    log "没有配置种子数据（DB_SEED），表已清空"
+  fi
+  db_tables
+}
+
+db_mock() {  # 参数：repo 里的 SQL 文件
+  need_db
+  local f=${1:-}
+  if [[ -z "$f" ]]; then
+    echo "可用的 mock 数据：$(ls -1 ${DB_MOCK_DIR:+"$DB_MOCK_DIR"/*.sql} ${DB_SEED:+"$DB_SEED"} 2>/dev/null | tr '\n' ' ')"
+    echo "用法: $0 db-mock --write <文件>"; return 0
+  fi
+  check_sql_file "$f"
+  need_write db-mock "$f"
+  db_snapshot "before-mock-$(basename "$f" .sql)"
+  log "[$DB_NAME] 导入 $f"
+  dbq "$DB_NAME" < "$f" || die "导入失败（上面是 MySQL 的报错）。报错之前的语句已经生效；撤销这次导入：$0 db-restore --write before-mock-$(basename "$f" .sql)"
+  db_tables
+}
+
 show_unit()     { log "[$1] systemctl cat $SERVICE"; kx "$1" systemctl cat "$SERVICE" --no-pager; }
 show_describe() { log "kubectl describe $1（最后 40 行）"; kctl -n "$NS" describe "$1" | tail -40; }
 run_exec()      { log "[$1] ${EXEC_ARGS[*]}"; kx "$1" "${EXEC_ARGS[@]}"; }
@@ -201,7 +465,7 @@ usage() {
 用法: $0 <子命令>
 
 会改动线上（会重启 $SERVICE）:
-  $LANG_KIND                    编译 / 打包并部署当前代码
+  $LANG_KIND                    编译 / 打包并部署当前代码（线上是别人部署的版本时会停下，确认后加 OVERWRITE=1）
   rollback [$LANG_KIND]         换回上一版并重启
   restart               只重启服务，不换代码
 
@@ -216,11 +480,36 @@ usage() {
   events                namespace $NS 里最近 20 条事件
   unit                  容器内 $SERVICE 的 unit 文件
   exec <命令...>        在容器里执行一条只读命令，例如 exec cat /etc/hosts
+  api [方法] <路径> [请求体]
+                        调用服务的 HTTP 接口（端口 $API_PORT），每个副本各调一次，例如 api /healthz
+                        GET 以外的方法要加 --write，且只发给一个 Pod，例如 api --write POST /jobs '{"id":1}'
+                        环境变量：API_HEADER='Authorization: …'、API_CTYPE、API_VIA=node|pod、API_PORT
+EOF
+  [[ -n "$DB_NAME" ]] && cat <<EOF
+
+数据库（{{B_NAME}} 本机上的库 $DB_NAME，所有服务共用；本服务的表：$DB_TABLES）:
+  db "<SQL>"            只读查询，只接受一条 SELECT / SHOW / DESCRIBE / EXPLAIN，在只读事务里执行
+  db-tables             本服务各表的行数，以及其他服务的表是否有外键指向本服务的表
+  db-snapshot [名字]    把本服务的表导出成快照（存在数据库那台机器上，保留最近 20 个）
+  db-snapshots          列出快照
+  db-mock --write <文件>      导入 repo 里的 mock SQL（只允许写本服务的表；不带参数时列出可用文件）
+  db-reset --write            清空本服务的表，再导入种子数据 $DB_SEED
+  db-restore --write [快照]   恢复到某个快照（默认最近一个）
+  三个 --write 命令执行前都会自动快照，可以用 db-restore 撤销
+EOF
+  cat <<EOF
+
+所有子命令都可以加 POD=<Pod 名的一部分> 只针对一个 Pod，例如 POD=7x9k $0 logs 50（部署和回滚除外）
 EOF
 }
 
 case "$MODE" in
+  go|py|rollback) [[ -z "${POD:-}" ]] || die "部署和回滚总是作用于全部副本（避免副本之间版本不一致），去掉 POD= 再执行" ;;
+esac
+
+case "$MODE" in
   go|py)    [[ $MODE == "$LANG_KIND" ]] || die "这个服务是 $LANG_KIND 项目，请执行：$0 $LANG_KIND"
+            [[ $VERSION != *-dirty* ]] || log "注意：本地有未提交的改动，会一起部署，线上版本记为 $VERSION"
             "deploy_$MODE" ;;
   rollback) rollback "${2:-}" ;;
   restart)  each_pod restart_svc ;;
@@ -233,6 +522,14 @@ case "$MODE" in
   describe) each_pod show_describe ;;
   events)   kctl -n "$NS" get events --sort-by=.lastTimestamp | tail -20 ;;
   unit)     each_pod show_unit ;;
+  api)      api_cmd "$@" ;;
+  db)            db_query "${2:-}" ;;
+  db-tables)     db_tables ;;
+  db-snapshot)   db_snapshot "${2:-manual}" ;;
+  db-snapshots)  db_snapshots ;;
+  db-mock|db-reset|db-restore)
+                 shift; DB_WRITE=0; [[ ${1:-} == --write ]] && { DB_WRITE=1; shift; }
+                 case "$MODE" in db-mock) db_mock "${1:-}" ;; db-reset) db_reset ;; db-restore) db_restore "${1:-}" ;; esac ;;
   exec)     shift; [[ $# -gt 0 ]] || die "用法: $0 exec <命令...>"; EXEC_ARGS=("$@"); each_pod run_exec ;;
   help|-h|--help) usage ;;
   *)        usage; exit 1 ;;

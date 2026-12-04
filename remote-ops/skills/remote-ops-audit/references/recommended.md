@@ -20,7 +20,7 @@
   - Python：把代码 tar 打包，经管道解压进容器，解压前先备份目录。
 - **重启：** 在容器内执行 `systemctl restart <服务名>`。重启的只是服务进程，容器不重启，所以写进容器可写层的文件不会丢。
 - **日志：** 在容器内执行 `journalctl -u <服务名>`。服务的输出进的是容器里的 journald，`kubectl logs` 只能看到 systemd 自己的输出。
-- **统一入口：** 以上步骤全部封装在 deploy-skill-gen 生成的项目专用 deploy skill 里，路径是 `.agents/skills/deploy-<服务名>/scripts/deploy.sh`。`.agents/skills/` 是多种 Coding Agent 共同读取的位置。Agent 只调用这个脚本，不自己拼多层引号的命令。
+- **统一入口：** 以上步骤全部封装在 deploy-skill-gen 生成的项目专用运维 skill 里，路径是 `.agents/skills/<服务名>-ops/scripts/deploy.sh`。`.agents/skills/` 是多种 Coding Agent 共同读取的位置。Agent 只调用这个脚本，不自己拼多层引号的命令。
 
 ## 2. A 的 CLI 基线
 
@@ -99,7 +99,7 @@ export PAGER=cat GIT_PAGER=cat SYSTEMD_PAGER=
 - **zsh：写进 `~/.zshenv`。** Agent 一般用非交互的 `zsh -c` 执行命令，这种方式不读 `~/.zshrc`，但每次都会读 `~/.zshenv`。探查脚本里“从零启动的非交互 zsh”那一节，显示的就是只靠 `~/.zshenv` 能拿到什么。
 - **bash：** 非交互的 bash 不读 `~/.bashrc`。可以把变量写在 Agent 自己的环境变量配置里，或者写进 `~/.bashrc` 中 Ubuntu 默认那行 `case $- in *i*) ;; *) return;; esac` 之前。
 
-**zsh 通配符的坑：** zsh 会在 A 本地展开远程命令里的 `*` 和 `[ ]`，匹配不上时直接报 `no matches found`，命令根本发不到 B。解决办法是把整条远程命令用单引号包起来。生成的 deploy skill 已经包含这条规则，不需要另外写进任何 Agent 指令文件。
+**zsh 通配符的坑：** zsh 会在 A 本地展开远程命令里的 `*` 和 `[ ]`，匹配不上时直接报 `no matches found`，命令根本发不到 B。解决办法是把整条远程命令用单引号包起来。生成的运维 skill 已经包含这条规则，不需要另外写进任何 Agent 指令文件。
 
 ### 3.3 Go
 
@@ -135,6 +135,26 @@ export PAGER=cat GIT_PAGER=cat SYSTEMD_PAGER=
    - `kubectl_access: FAILED`：先确认 k3s 在运行（看 `service[k3s]` 或者 `sudo k3s kubectl get nodes`），再按上面处理。
    - 验证：`ssh <B> kubectl get nodes` 不用 sudo 就能列出节点。
 
+4. **数据库（可选，服务用到数据库时）。** 数据库是 B 本机上的 MySQL（5.7 或 8.0），不在 Pod 里，所有服务的表在同一个库里。生成的 skill 通过 `ssh <B>` 在 B 上执行 `mysql` / `mysqldump`，所以要求：
+
+   - B 上有 `mysql` 和 `mysqldump`（`probe_remote.sh` 的 `mysql_client`、`mysqldump`）。缺的话：`sudo apt install -y mysql-client`。客户端是 8.0、服务端是 5.7 也可以：生成的 skill 会自动给 8.0 的 mysqldump 加上 `--column-statistics=0`。
+   - 登录用户能免密码登录数据库：`~/.my.cnf` 存在、权限 600。账号和密码问用户或 DBA 要，由用户自己写入，不经过 Agent：
+
+     ```bash
+     ssh <B> 'umask 077; cat > ~/.my.cnf'    # 然后输入下面几行，Ctrl-D 结束
+     [client]
+     user=<数据库账号>
+     password=<密码>
+     host=127.0.0.1                           # 只有 MySQL 不提供本机 socket 时才需要这一行
+     ```
+
+     账号的主机部分要和连接方式对上：走 socket 是 `'账号'@'localhost'`，走 `host=127.0.0.1` 是 `'账号'@'127.0.0.1'`。对不上时报 `Access denied for user '…'@'127.0.0.1'`。
+
+   - 这个账号对共用的库要有 `SELECT`（查询）；要用 mock 和重置，还要有 `INSERT, UPDATE, DELETE, DROP`（`TRUNCATE` 需要 `DROP` 权限）。`probe_db.sh` 的 `grant:` 行可以看到。
+   - 验证：`ssh <B> 'mysql -N -e "SELECT 1"'` 输出 `1`。
+
+   数据库的问题都不影响部署，列为 ⚠️，不算 ⛔。
+
 ## 5. 判断规则
 
 | 探查到的情况 | 影响 | 推荐 |
@@ -154,9 +174,15 @@ export PAGER=cat GIT_PAGER=cat SYSTEMD_PAGER=
 | `container_count` 大于 1 | kubectl exec 需要指定容器 | 设置 CONTAINER 变量 |
 | unit 里的 User= 不是 root | 新写入的文件要对这个用户可读、可执行 | 提醒检查文件权限 |
 | repo 里有 `*.service` 文件 | 可以和 Pod 内的 unit 对照 | ExecStart 或路径不一致时要指出来 |
-| repo 里已有 deploy.sh，或者已有 deploy skill（`.agents/skills/deploy-*`、`.claude/skills/deploy-*`） | 和生成的 deploy skill 功能重复 | 指出差异。旧版生成在 `.claude/skills/` 下的，重新生成时会迁移到 `.agents/skills/` |
-| AGENTS.md、CLAUDE.md 这类 Agent 指令文件里写了部署方式 | 可能和 deploy skill 冲突 | 在“风险”里指出，由用户决定要不要改。本插件不修改这些文件 |
+| repo 里已有 deploy.sh，或者已有 deploy skill（`.agents/skills/*-ops`、`deploy-*`，`.claude/skills/` 下同名） | 和生成的 skill 功能重复 | 指出差异。旧版生成的 `deploy-<服务名>` 在重新生成时会迁移成 `<服务名>-ops` |
+| AGENTS.md、CLAUDE.md 这类 Agent 指令文件里写了部署方式 | 可能和生成的运维 skill 冲突 | 在“风险”里指出，由用户决定要不要改。本插件不修改这些文件 |
 | A 不是 Linux（`probe_local.sh` 的 `os` 显示 Darwin、MINGW 等） | 本插件只支持 Linux，其他系统上的工具差异没有处理 | 列为 ⚠️（不阻塞生成，但不保证能跑通）：建议换到 Linux 机器，或者在 Linux 虚拟机 / WSL2 里运行 Agent |
+| repo 里找不到表名线索（`repo_table_refs: none`，没有 `sql_files`、`db_drivers`） | 本服务不涉及数据库 | `DB_TABLES` 写 `[]`，清单里写“本服务不涉及数据库”。生成的 skill 里不会有数据库内容 |
+| 库里有表名像本服务（例如带服务名前缀），但 repo 里没有引用 | 可能是废弃的表，也可能是别的服务的表 | 不放进 `DB_TABLES`，在提问里列出来让用户确认 |
+| `db_login: FAILED` 或 `my_cnf: MISSING` | 生成的 skill 用不了数据库命令 | ⚠️，给出第 4 节第 4 项的配置步骤；数据库字段照常写（表名可以从 repo 推断时），生成后用户配好即可使用 |
+| 账号没有 `INSERT` / `DELETE` / `DROP` 权限 | mock 和重置会失败，只读查询正常 | ⚠️，说明缺哪些权限，由用户找 DBA 处理 |
+| 其他服务的表有外键指向本服务的表（`fk:` 行） | 重置本服务的表会让对方的数据失去关联 | 列为风险 |
+| repo 里没有种子数据或 mock 的 SQL 文件 | `db-reset` 只能清空，`db-mock` 没有现成文件 | ⚠️，建议在 repo 里建 `db/seed.sql` 和 `db/mock/`（只写本服务的表） |
 | SSH 连接失败 | B 的部分全部无法探查 | 免密登录列为第一个 ⛔；B 的部分标 ❔，其余照常完成；`target.json` 的 `status` 写 `blocked` |
 
 ## 6. 验证步骤（放在清单末尾）
@@ -165,7 +191,8 @@ export PAGER=cat GIT_PAGER=cat SYSTEMD_PAGER=
 ssh <B> hostname                         # 免密登录正常
 ssh <B> kubectl get nodes                # B 上 kubectl 免 sudo 可用
 zsh -c 'echo $PAGER; go version'         # 非交互 shell 能读到环境变量和 Go（按用户的 shell 调整）
-D=.agents/skills/deploy-<服务名>/scripts/deploy.sh
+D=.agents/skills/<服务名>-ops/scripts/deploy.sh
 $D status                                # 能找到 Pod，容器内的服务正常
 $D go && $D logs 50                      # 完整走一遍部署（Python 项目用 py）
+$D db-tables                             # 用到数据库时：能连上库，本服务的表都在
 ```

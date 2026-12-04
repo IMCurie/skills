@@ -46,6 +46,12 @@ for t in sh bash tar sha256sum md5sum systemctl journalctl python3 python; do
   p=$(command -v "$t" 2>/dev/null); kv "tool[$t]" "${p:-MISSING}"
 done
 command -v python3 >/dev/null 2>&1 && kv python3_version "$(python3 --version 2>&1)"
+# 监听中的 TCP 端口（同一 Pod 的容器共享网络）。/proc/net/tcp 里状态 0A = LISTEN，端口是十六进制
+listen_ports() {  # 参数：只保留这些 socket inode（为空表示全部）
+  cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v want=" $1 " '$4=="0A" && (want=="  " || index(want, " " $10 " ")) {n=split($2,a,":"); print a[n]}' \
+    | sort -u | while read -r h; do printf '%d ' "0x$h"; done
+}
+p=$(listen_ports ""); kv listen_ports "${p:-none}"
 command -v ldd >/dev/null 2>&1 && kv libc "$(ldd --version 2>&1 | head -1)"
 
 # 输出某个路径所在的挂载点：根目录 overlay 表示容器可写层（Pod 重建即丢失）
@@ -68,6 +74,11 @@ if [ "$pid1" = "systemd" ] && command -v systemctl >/dev/null 2>&1; then
     systemctl cat "$SVC" --no-pager 2>&1 | head -40
     echo "## 服务 $SVC：状态"
     systemctl show "$SVC" -p ActiveState -p SubState -p MainPID -p NRestarts -p User -p WorkingDirectory -p Restart --no-pager 2>&1
+    mp=$(systemctl show -p MainPID --value "$SVC" 2>/dev/null)
+    if [ -n "$mp" ] && [ "$mp" != 0 ]; then
+      inodes=$(ls -l /proc/"$mp"/fd 2>/dev/null | sed -n 's/.*socket:\[\([0-9]*\)\].*/\1/p' | tr '\n' ' ')
+      p=$(listen_ports "$inodes"); kv service_listen_ports "${p:-none}"
+    fi
     echo "## 服务 $SVC：涉及的路径及所在挂载点"
     for a in $(argv_of "$SVC") $(systemctl show -p WorkingDirectory --value "$SVC" 2>/dev/null); do
       case "$a" in /*) [ -e "$a" ] && { ls -ld "$a" 2>&1; kv "mount[$a]" "$(mnt_of "$a")"; } ;; esac

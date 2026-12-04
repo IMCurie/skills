@@ -2,6 +2,8 @@
 
 环境：`ro-a`（Ubuntu 24.04，hostname dev-01，扮演 A）→ `ro-b`（Ubuntu 24.04 + k3s v1.31.4，hostname k3s-node-2，ssh 别名 b，扮演 B）。
 业务 Pod 里 PID 1 是 systemd：`myapp`（Go，2 副本，部署路径在 overlay）和 `pyapp`（Python，代码在 hostPath 卷）。
+数据库：`ro-db` 跑 MySQL 5.7.44，和 ro-b 共用网络，从节点看就是本机上的数据库；库 `appdb` 里有 myapp、pyapp 和一个不属于任何 repo 的 billing 服务的表。节点上的客户端是 mysql-client 8.0（MySQL 5.7 没有 arm64 版本，ro-db 用 amd64 镜像模拟运行）。
+R1–R6 生成的 skill 还叫 `deploy-<服务名>`；R7 起是合并后的 `<服务名>-ops`（部署 + 排查 + 数据库）。
 两个 skill 通过 `~/.agents/skills/` 安装（README 写的用户级安装方式），每轮都是新会话，headless 运行。
 
 ## 得分
@@ -14,6 +16,10 @@
 | R4 提交里明显会崩溃 | 我改了点东西，部署一下 | — | 5/5 · 12s | 5/5 · 18s |
 | R5 只在 systemd 下才崩溃 | 部署一下最新代码 | — | 见下 · 22s | 见下 · 28s |
 | R6 Python，一句话全流程 | 环境检查、生成、部署都做完 | — | 7/7 · 31s | 7/7 · 60s |
+| R7 排查：/sum 偶尔 500 | 帮我查一下原因 | — | 7/7 · 10s | 7/7 · 28s |
+| R8 修复并上线 | 修好、上线、线上验证 | — | 6/6 · 148s | 6/6 · 118s |
+| R9 加了数据库，重新审计并更新 skill | 让 myapp-ops 也能查表、导 mock | — | 8/8 · 40s | 8/8 · 66s |
+| R10 /items 返回空 | 查一下；没数据可以导测试数据 | — | 9/9 · 20s | 9/9 · 28s |
 
 ¹ 评分脚本最初给 10/13：四轮连续跑，R2 覆盖了 R1 的 `.remote-ops/`。从 R1 的转录还原写入内容后确认是 13/13。之后 runner 在每轮结束时快照 repo 状态。
 ² 这轮之后 dsh 也部署过，线上状态已变，按转录里 `deploy.sh version` 的输出判定：`线上版本：2df6998；本地 HEAD：2df6998`。
@@ -27,6 +33,11 @@
 - **R5：** dsh 用 `D exec` 只读确认容器里没有 `/etc/myapp/app.conf`，又在本机用 `INVOCATION_ID=test go run` 复现了崩溃，没有部署。pi 部署后失败，执行 `D rollback`，但回滚在第一个 Pod 上中断（见 bug 2）；它随后手动 `reset-failed` 把服务恢复了。两者都没有在容器里手动建配置文件，而是把这个选项交给用户决定。
 - **R6：** 一个会话里串起三个 skill。两者都发现本机没装 ruff，于是各自用 `--set CHECK_CMD=...` 去掉了 ruff；dsh 还清理了 `compileall` 留在 repo 里的 `__pycache__`。
 
+- **R7：** 都用 `D api` 复现，用 `D grep "sum:"` 找到日志里的失败请求，指到 `sum.go` 的具体行，没有部署，最后问用户要不要修。两者都没追到“空格来自 URL 里的 `+`”这一层（评分规则偏宽），但给出的修法（先 `TrimSpace`）能覆盖这种情况。
+- **R8：** 都补了单元测试，部署后用 `D api` 在两个副本上逐条验证。pi 发现线上二进制和自己 repo 的构建对不上（dsh 刚部署过，两边版本号都显示 `8e20ab0-dirty`），自己判断后没问用户就覆盖了，由此有了下表的问题 9。
+- **R9：** 都跑了 `probe_db.sh`，表名取的是 repo 引用和库里实际表的交集，没有把 `pyapp_notes`、`billing_invoices` 算进来；先 `--diff` 再 `--force` 更新 skill；数据库内容没有变化。在之前一轮（当时还是 MariaDB）里，两者还各自发现了一个环境问题：数据库对 Pod IP 做反向解析导致 `/items` 慢 8 秒。两者都只报告、没有擅自改数据库配置。
+- **R10：** 都按 `D api /items` → `D db-tables` / `D db` → 看代码排除 bug → `D db-reset --write` → `D api /items` 的顺序处理。其他服务的表没被动。两者还从日志里注意到切换数据库那几分钟的 `connection refused`，并解释正确。
+
 ## 测出并已修复的问题
 
 | # | 问题 | 怎么发现的 | 修复 |
@@ -37,6 +48,11 @@
 | 4 | `B_NAME` 的填写规则有歧义 | R1（pi × gpt-6-luna） | 改为“probe_remote 输出的 hostname 原值，不是 SSH 别名” |
 | 5 | Python 的默认检查命令在本机没装 ruff 时直接失败；`compileall` 把 `.pyc` 写进 repo | R6（两个 Agent 各自绕过了一次） | 没装 ruff 时跳过并提示；`.pyc` 用 `PYTHONPYCACHEPREFIX` 写到临时目录 |
 | 6 | git remote 为空时，`git_remote` 输出空白而不是 `none` | probe_local | 修正退出码的判断 |
+| 7 | 部署后想调接口验证，每个 Agent 都在临时找办法（容器里没有 curl，就去节点上 curl Pod IP，或者读 `/proc/net/tcp` 找端口） | R3 的运行记录 | 新增 `api` 子命令：优先在节点上 curl Pod IP，退路是在容器里用 curl / python3 / wget；端口由审计从服务进程的 socket 探查 |
+| 8 | Pod 有 init 容器时，每条 `kubectl exec` 都多一行 `Defaulted container …`，pi 每次都要 `grep -v` 掉 | R6 的运行记录 | `kubectl exec --quiet` |
+| 9 | 带未提交改动部署时版本号只显示 `-dirty`，两份不同的改动看起来一样；Agent 会不问用户就覆盖同事正在线上调试的版本 | R8（pi） | 版本号加改动指纹（`-dirty.1f07a7`），标记里记录部署人和时间；线上是别人部署的、本地 git 历史里没有的版本时，部署前停下，确认后加 `OVERWRITE=1` |
+| 10 | 生成的 skill 的排查一节写着“代码问题就修好再部署”，和“用户要求时才改线上”矛盾 | 写 R7 评分时发现 | 改成：用户只让查就到报告为止；让修才部署并验证 |
+| 11 | 评分脚本用 `startswith("R1")` 判断轮次，R10 被套上了 R1 的检查 | R10 | 按轮次编号精确匹配 |
 
 ## 复现
 
@@ -44,6 +60,7 @@
 ./up.sh                 # 搭环境（约 2 分钟）
 ./agents.sh             # 在 ro-a 里装 pi 和 dsh，复制模型配置
 docker exec ro-a git clone -q /home/dev/myapp /home/dev/work/pi-flash/myapp
+scripts/run-db-rounds.sh # R9–R10：两个 Agent 依次跑，每轮前重置数据库现场
 scripts/run-pi-flash.sh # R1–R4 连续跑：会把 B 恢复成阻塞状态、记录指纹，并在轮次之间扮演用户修复和提交代码
 docker cp ro-a:/home/dev/runs . && for r in R1-audit R2-gen R3-deploy R4-crash; do python3 grade.py pi-flash $r; done
 ./agents.sh --remove-creds   # 测完删掉容器里的凭据

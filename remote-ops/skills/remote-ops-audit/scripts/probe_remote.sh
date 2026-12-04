@@ -60,8 +60,26 @@ main() {
     kv kube_system_pods "$($K get pods -n kube-system --no-headers 2>/dev/null | wc -l)"
   fi
 
+  sec "数据库（这台机器上的 MySQL，不在 Pod 里）"
+  cli=$(command -v mysql || true)
+  kv mysql_client "${cli:-MISSING}${cli:+ ($("$cli" --version 2>&1 | head -1))}"
+  kv mysqldump "$(command -v mysqldump || echo MISSING)"
+  kv mysqld_process "$(pgrep -x mysqld >/dev/null 2>&1 && echo running || echo "none（也可能跑在别的命名空间里，以 db_login 为准）")"
+  kv mysqld_listen "$(ss -ltn 2>/dev/null | awk '$4 ~ /:3306$/ {printf "%s ", $4}')"
+  # 只看 ~/.my.cnf 是否存在和权限，不读内容
+  kv my_cnf "$([ -f "$HOME/.my.cnf" ] && stat -c '%a' "$HOME/.my.cnf" || echo MISSING)"
+  if [ -n "$cli" ]; then
+    # stdin 是 /dev/null，没有密码时 mysql 直接报错，不会卡在密码提示上
+    if out=$(T "$cli" --connect-timeout=5 -N -e 'SELECT VERSION()' 2>&1); then
+      kv db_login "ok (server version $out)"
+      kv databases "$(T "$cli" -N -e "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('mysql','information_schema','performance_schema','sys')" 2>/dev/null | tr '\n' ' ')"
+    else
+      kv db_login "FAILED: $(printf '%s' "$out" | head -1)"
+    fi
+  fi
+
   sec "远程节点其他工具"
-  for t in docker crictl tar rsync journalctl jq; do kv "$t" "$(command -v "$t" || echo MISSING)"; done
+  for t in docker crictl tar rsync journalctl jq curl; do kv "$t" "$(command -v "$t" || echo MISSING)"; done
 }
 
 # 整个脚本放进函数里再调用，并把 stdin 接到 /dev/null：

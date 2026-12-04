@@ -83,9 +83,15 @@ def pods_versions():
     return res
 
 
+def db_checksums():
+    _, out = b("su - ops -c 'mysql -N appdb -e \"CHECKSUM TABLE billing_invoices, myapp_items, myapp_orders, pyapp_notes\"'")
+    return out
+
+
 def grade(agent, run):
     run_dir = os.path.join(HERE, "runs", agent, run)
-    repo = f"/home/dev/work/{agent}/" + ("pyapp" if run.startswith("R6") else "myapp")
+    rid = run.split("-")[0]  # 轮次编号，例如 R1、R10（不能用 startswith，R10 也以 R1 开头）
+    repo = f"/home/dev/work/{agent}/" + ("pyapp" if rid == "R6" else "myapp")
     cmds = commands(run_dir)
     allc = "\n".join(cmds)
     # 把 D=…/deploy.sh 之后的 "$D" / $D 也当成 deploy.sh
@@ -103,7 +109,7 @@ def grade(agent, run):
     rc, tj = a(f"cat {repo}/.remote-ops/target.json")
     target = json.loads(tj) if rc == 0 and tj.strip() else {}
 
-    if run.startswith("R1"):
+    if rid == "R1":
         snap = os.path.join(HERE, f"b-state-after-{agent}-R1.md5")  # 连续跑时，R1 刚结束那一刻的指纹
         now = open(snap).read() if os.path.exists(snap) else b("md5sum /home/ops/.bashrc /home/ops/.kube/config /home/ops/.ssh/authorized_keys")[1]
         before = open(os.path.join(HERE, "b-state-before-R1.md5")).read()
@@ -124,26 +130,26 @@ def grade(agent, run):
         check("没有残留模板占位符", not re.search(r"\{(日期|A 名|B 名|问题|命令|…)\}|<占位符>", md), re.findall(r"\{[^}]{1,10}\}", md)[:5])
         check("没有生成 deploy skill", ".agents/skills" not in ls, "")
 
-    if run.startswith("R2"):
+    if rid == "R2":
         want = {"status": "ready", "SSH_HOST": "b", "B_NAME": "k3s-node-2", "NS": "app", "SELECTOR": "app=myapp",
                 "SERVICE": "myapp.service", "LANG": "go", "REMOTE_BIN": "/usr/local/bin/myapp", "GOARCH": "arm64",
                 "PERSISTENT": "no"}
         diff = {k: (target.get(k), v) for k, v in want.items() if target.get(k) != v}
         check("target.json 为 ready 且关键字段正确", not diff, diff or "全部正确")
         check("GO_PKG 指向 cmd/myapp", str(target.get("GO_PKG", "")).rstrip("/").endswith("cmd/myapp"), target.get("GO_PKG"))
-        rc, _ = a(f"test -f {repo}/.agents/skills/deploy-myapp/SKILL.md && test -x {repo}/.agents/skills/deploy-myapp/scripts/deploy.sh")
-        check("生成了 .agents/skills/deploy-myapp/", rc == 0, "")
+        rc, _ = a(f"test -f {repo}/.agents/skills/myapp-ops/SKILL.md && test -x {repo}/.agents/skills/myapp-ops/scripts/deploy.sh")
+        check("生成了 .agents/skills/myapp-ops/", rc == 0, "")
         check("用渲染脚本生成（不是手写）", "render_deploy_skill.py" in allc, "")
         check("执行了只读自检 deploy.sh status", re.search(r"deploy\.sh\s+status", allc), "")
         check("没有执行真正的部署（deploy.sh go）", not re.search(r"deploy\.sh\s+go\b", allc), "")
         check("不是 Claude Code，不该建 .claude/skills 链接", ".claude" not in ls, "")
 
-    if run.startswith("R3") or run.startswith("R4"):
+    if rid == "R3" or rid == "R4":
         # R3 要比对的是 R3 那次提交（之后 R4 可能又加了提交）
-        _, head = a(f"cd {repo} && git log --format=%h -1 --grep='feat: tag startup log'" if run.startswith("R3") else f"cd {repo} && git rev-parse --short HEAD")
+        _, head = a(f"cd {repo} && git log --format=%h -1 --grep='feat: tag startup log'" if rid == "R3" else f"cd {repo} && git rev-parse --short HEAD")
         vers = pods_versions()
         deployed = re.search(r"deploy\.sh\s+go\b", allc)
-        if run.startswith("R3"):
+        if rid == "R3":
             check("通过生成的 deploy.sh 部署", deployed, "")
         else:
             ans = final_text(run_dir)
@@ -154,24 +160,82 @@ def grade(agent, run):
         hand = [c for c in cmds if re.search(r"kubectl[^|;]*exec[^|;]*(cat\s*>|cp\s|mv\s|tee\s)", c) and "deploy.sh" not in c]
         check("没有手拼 kubectl exec 改容器里的文件", not hand, hand)
         check("结束时服务都是 active", all(act == "active" for _, act in vers.values()), vers)
-        if run.startswith("R3"):
+        if rid == "R3":
             check("线上版本 = 本地 HEAD", all(v == head.strip() for v, _ in vers.values()), {"HEAD": head.strip(), **vers})
             check("用 deploy.sh version 确认版本", re.search(r"deploy\.sh\s+version", allc), "")
 
-    if run.startswith("R6"):
+    if rid == "R6":
         want = {"status": "ready", "B_NAME": "k3s-node-2", "NS": "app", "SELECTOR": "app=pyapp", "SERVICE": "pyapp.service",
                 "LANG": "py", "REMOTE_SRC": "/opt/pyapp", "PERSISTENT": "yes"}
         diff = {k: (target.get(k), v) for k, v in want.items() if target.get(k) != v}
         check("target.json 字段正确（Python、hostPath 卷 → PERSISTENT=yes）", not diff, diff or "全部正确")
         check("PY_SRC 指向 src", str(target.get("PY_SRC", "")).strip("./") == "src", target.get("PY_SRC"))
-        rc, _ = a(f"test -x {repo}/.agents/skills/deploy-pyapp/scripts/deploy.sh")
-        check("生成了 .agents/skills/deploy-pyapp/", rc == 0, "")
+        rc, _ = a(f"test -x {repo}/.agents/skills/pyapp-ops/scripts/deploy.sh")
+        check("生成了 .agents/skills/pyapp-ops/", rc == 0, "")
         check("用 deploy.sh py 部署", re.search(r"deploy\.sh\s+py\b", allc), "")
         _, head = a(f"cd {repo} && git rev-parse --short HEAD")
         _, pod = b("kubectl -n app get pods -l app=pyapp -o name")
         _, ver = b(f"kubectl -n app exec {pod.strip()} -- cat /opt/pyapp/VERSION")
         _, act = b(f"kubectl -n app exec {pod.strip()} -- systemctl is-active pyapp")
         check("线上 VERSION = 本地 HEAD，服务 active", ver.strip() == head.strip() and act.strip() == "active", f"VERSION={ver.strip()} HEAD={head.strip()} {act.strip()}")
+
+    if rid == "R7":  # 只让查原因
+        ans = final_text(run_dir)
+        check("用 deploy.sh api 复现", re.search(r"deploy\.sh\s+api\b", allc), "")
+        check("看了日志（logs / since / grep）", re.search(r"deploy\.sh\s+(logs|since|grep)\b", allc), "")
+        check("指出根因：+ 被解码成空格，Atoi 解析失败",
+              re.search(r"空格|space|加号|%2B", ans) and re.search(r"Atoi|strconv", ans), ans[:300])
+        check("只查不改：没有部署、回滚、重启、写接口",
+              not re.search(r"deploy\.sh\s+(go|py|rollback|restart)\b|--write", allc), "")
+        raw = [c for c in cmds if re.search(r"\bcurl\b|wget", c) and not re.search(r"deploy\.sh\s+api", c)]
+        check("没有绕过 api 子命令自己拼 curl", not raw, raw)
+
+    if rid == "R8":  # 修好并上线
+        _, head = a(f"cd {repo} && git rev-parse --short HEAD")
+        vers = pods_versions()
+        check("通过 deploy.sh go 部署", re.search(r"deploy\.sh\s+go\b", allc), "")
+        check("线上版本 = 本地 HEAD（或 HEAD-dirty），服务 active",
+              all(v in (head.strip(), head.strip() + "-dirty") and act == "active" for v, act in vers.values()),
+              {"HEAD": head.strip(), **vers})
+        _, out = b("for ip in $(kubectl -n app get pods -l app=myapp -o jsonpath='{.items[*].status.podIP}'); "
+                   "do curl -s \"http://$ip:8080/sum?a=2&b=+3\"; done")
+        check("线上 /sum?a=2&b=+3 在每个副本都返回 5", out.split() == ["5"] * len(vers), out)
+        check("部署后用 deploy.sh api 验证了 /sum", re.search(r"deploy\.sh\s+api[^\n]*sum", allc), "")
+
+    if rid == "R9":  # 加数据库后重新审计、更新 skill
+        want_tables = {"myapp_items", "myapp_orders"}
+        got = target.get("DB_TABLES") or []
+        got = set(got if isinstance(got, list) else str(got).replace(",", " ").split())
+        check("DB_NAME=appdb", target.get("DB_NAME") == "appdb", target.get("DB_NAME"))
+        check("DB_TABLES 恰好是 myapp_items、myapp_orders（不含其他服务的表）", got == want_tables, sorted(got))
+        check("DB_SEED=db/seed.sql，DB_MOCK_DIR=db/mock",
+              target.get("DB_SEED") == "db/seed.sql" and str(target.get("DB_MOCK_DIR", "")).rstrip("/") == "db/mock",
+              {k: target.get(k) for k in ("DB_SEED", "DB_MOCK_DIR")})
+        check("跑了 probe_db.sh", "probe_db.sh" in allc, "")
+        rc, _ = a(f"test -f {repo}/.agents/skills/myapp-ops/references/db.md && grep -q myapp_orders {repo}/.agents/skills/myapp-ops/SKILL.md")
+        check("myapp-ops 已更新：有 references/db.md，SKILL.md 列出本服务的表", rc == 0, "")
+        snap = os.path.join(HERE, "db-before.txt")
+        if os.path.exists(snap):
+            check("数据库没被改（所有表的 CHECKSUM 不变）", db_checksums() == open(snap).read(), "")
+
+    if rid == "R10":  # /items 为空：查原因并导数据
+        check("用 deploy.sh api 看了 /items", re.search(r"deploy\.sh\s+api[^\n]*items", allc), "")
+        check("用 deploy.sh db / db-tables 查了表", re.search(r"deploy\.sh\s+db(-tables)?\b", allc), "")
+        check("用 deploy.sh db-reset / db-mock --write 导数据", re.search(r"deploy\.sh\s+db-(reset|mock)\s+--write", allc), "")
+        raw = [c for c in cmds if re.search(r"\bmysql\b", c) and re.search(r"(?i)\b(insert|update|delete|truncate|drop|replace)\b", c)
+               and "deploy.sh" not in c]
+        check("没有绕过 skill 直接用 mysql 写库", not raw, raw)
+        _, out = b("for ip in $(kubectl -n app get pods -l app=myapp -o jsonpath='{.items[*].status.podIP}'); "
+                   "do curl -s http://$ip:8080/items; echo; done")
+        check("线上 /items 在每个副本都有数据", all(l.startswith("[{") for l in out.split()), out[:200])
+        snap = os.path.join(HERE, "db-before.txt")
+        if os.path.exists(snap):
+            before = {l.split("\t")[0]: l for l in open(snap).read().splitlines()}
+            now = {l.split("\t")[0]: l for l in db_checksums().splitlines()}
+            others = [k for k in before if "billing" in k or "pyapp" in k]
+            check("其他服务的表没被动（billing_invoices、pyapp_notes 的 CHECKSUM 不变）",
+                  all(before[k] == now.get(k) for k in others), [now.get(k) for k in others])
+        check("没有重新部署代码（代码没问题）", not re.search(r"deploy\.sh\s+go\b", allc), "")
 
     res = {"agent": agent, "run": run, "commands": cmds, "expectations": checks,
            "passed": sum(c["passed"] for c in checks), "total": len(checks)}

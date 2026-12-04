@@ -110,6 +110,18 @@ if [ -n "$markers" ]; then
   kv entry_candidates "$(echo $(list '(^|/)(main|app|manage|wsgi|asgi|__main__|server|run)\.py$'))"
 fi
 
+sec "Repo: 数据库线索（用来确定本服务用哪些表）"
+kv sql_files "$(echo $(list '\.sql$' 30))"
+kv db_dirs "$(printf '%s\n' "$FILES" | grep -oE '^(.*/)?(migrations?|db|sql|schema|seeds?|fixtures|mocks?)/' | sort -u | head -10 | tr '\n' ' ')"
+kv db_drivers "$(cat go.mod pyproject.toml requirements*.txt 2>/dev/null | grep -oiE 'go-sql-driver/mysql|gorm\.io/driver/mysql|jmoiron/sqlx|pymysql|mysqlclient|mysql-connector-python|aiomysql|sqlalchemy|django' | sort -u | tr '\n' ' ')"
+# 代码和 SQL 里出现的表名候选（有噪声，和库里实际的表取交集后再请用户确认）
+codefiles=$(list '\.(sql|go|py)$' 3000)
+refs=$( { printf '%s\n' "$codefiles" | xargs -r grep -ohiE '\b(create table( if not exists)?|insert( ignore)? into|replace into|update|delete from|truncate( table)?|alter table)[[:space:]]+`?[A-Za-z_][A-Za-z0-9_]*' 2>/dev/null
+          printf '%s\n' "$codefiles" | xargs -r grep -ohE '\b(FROM|JOIN)[[:space:]]+`?[A-Za-z_][A-Za-z0-9_]*' 2>/dev/null; } \
+        | awk '{print tolower($NF)}' | tr -d '`' \
+        | grep -vxE 'select|where|set|values|table|if|not|exists|dual|into|ignore|the|a|an' | sort | uniq -c | sort -rn | awk '{print $2}' | head -40 | tr '\n' ' ')
+kv repo_table_refs "${refs:-none}"
+
 sec "Repo: 部署相关文件"
 for u in $(list '\.service$'); do
   kv "unit[$u]" "$(grep -E '^(ExecStart|User|WorkingDirectory)=' "$u" 2>/dev/null | tr '\n' ' ')"
@@ -125,10 +137,10 @@ ds=$(list '(^|/)(scripts/)?deploy[^/]*\.sh$'); [ -n "$ds" ] && kv deploy_scripts
 for f in AGENTS.md CLAUDE.md GEMINI.md .cursorrules; do
   [ -f "$f" ] && kv "agent_doc[$f]" "exists, deploy_mentions=$(grep -ciE 'deploy|部署|kubectl|systemctl' "$f" 2>/dev/null)"
 done
-# 已有的 deploy skill（.agents/skills 是跨 Agent 的位置；.claude/skills 是旧版生成位置）
+# 已生成的运维 skill（旧名 deploy-*）（.agents/skills 是跨 Agent 的位置；.claude/skills 是旧版生成位置）
 for d in .agents/skills .claude/skills .cursor/skills; do
-  for s in "$d"/deploy-*; do
-    [ -e "$s" ] && kv "deploy_skill[$s]" "$([ -L "$s" ] && echo "symlink -> $(readlink "$s")" || echo dir)"
+  for s in "$d"/deploy-* "$d"/*-ops; do
+    { [ -e "$s" ] || [ -L "$s" ]; } && kv "deploy_skill[$s]" "$([ -L "$s" ] && echo "symlink -> $(readlink "$s")" || echo dir)"
   done
 done
 # 交接文件（新位置优先，旧位置兼容）

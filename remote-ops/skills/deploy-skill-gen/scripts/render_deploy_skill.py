@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""把 assets/deploy-skill 模板渲染成 repo 里的项目专用 deploy skill。
+"""把 assets/deploy-skill 模板渲染成 repo 里的项目专用运维 skill（部署 + 排查）。
 
-默认生成位置：<repo>/.agents/skills/deploy-<服务名>/
+默认生成位置：<repo>/.agents/skills/<服务名>-ops/
+旧版生成的 deploy-<服务名>/ 会在重新生成时迁移（需要 --force，只删除 deploy-skill-gen 生成的目录）。
 .agents/skills/ 是 Codex、Cursor 等多种 Coding Agent 共同读取的位置。只从自己专属目录读 skill
 的 Agent（例如 Claude Code 读 .claude/skills/），用 --link 在那个目录下建一个指向它的符号链接。
 
-本脚本只写 deploy skill 目录和 --link 指定的符号链接，不修改任何 Agent 指令文件（AGENTS.md、CLAUDE.md 等）。
+本脚本只写生成的 skill 目录和 --link 指定的符号链接，不修改任何 Agent 指令文件（AGENTS.md、CLAUDE.md 等）。
 
 用法示例:
   # 从 remote-ops-audit 写的交接文件生成（不传 --from 时自动找 .remote-ops/target.json）
@@ -75,7 +76,8 @@ def load_handoff(repo, from_file):
 
 def build_values(handoff, pairs):
     # 只取大写键（模板变量），audited_at、status 等元信息忽略
-    v = {k: "" if val is None else str(val) for k, val in handoff.items() if k.isupper()}
+    v = {k: "" if val is None else " ".join(map(str, val)) if isinstance(val, list) else str(val)
+         for k, val in handoff.items() if k.isupper()}
     for pair in pairs:
         key, sep, val = pair.partition("=")
         if not sep:
@@ -89,20 +91,23 @@ def build_values(handoff, pairs):
     if missing:
         die("缺少必填项：" + ", ".join(missing) + "（字段含义见 references/handoff.md）")
 
-    for k in ("CONTAINER", "REMOTE_BIN", "REMOTE_SRC", "GO_PKG", "PY_SRC"):
+    for k in ("CONTAINER", "REMOTE_BIN", "REMOTE_SRC", "GO_PKG", "PY_SRC", "API_PORT",
+              "DB_KIND", "DB_NAME", "DB_TABLES", "DB_SEED", "DB_MOCK_DIR"):
         v.setdefault(k, "")
 
     # 由已有值推导出来的项
     slug = re.sub(r"\.service$", "", v["SERVICE"].lower())
     slug = re.sub(r"[^a-z0-9]+", "-", slug).strip("-")
     v.setdefault("SERVICE_SLUG", slug)
-    v["SKILL_NAME"] = f"deploy-{v['SERVICE_SLUG']}"
+    v["SKILL_NAME"] = f"{v['SERVICE_SLUG']}-ops"
+    v["OLD_SKILL_NAME"] = f"deploy-{v['SERVICE_SLUG']}"  # 0.2.0 及以前的名字
     if not v["SERVICE_SLUG"] or len(v["SKILL_NAME"]) > MAX_NAME:
         die(f"skill 名 {v['SKILL_NAME']!r} 不合规（需要 1-{MAX_NAME} 个字符），用 --set SERVICE_SLUG=短名 指定")
     v["KUBE_HOST"] = v["SSH_HOST"]
     if not v.get("B_NAME"):  # 交接文件没有 B 的主机名时，用 SSH 别名称呼它
         v["B_NAME"] = v["SSH_HOST"]
     v["GEN_DATE"] = datetime.date.today().isoformat()
+    v["API_PORT_DESC"] = f"`{v['API_PORT']}`（探查自服务进程监听的端口）" if v["API_PORT"] else "未探查到；调接口时用 `API_PORT=端口` 指定"
     c = v["CONTAINER"]
     v["C_FLAG"] = f"-c {c} " if c else ""
     v["CONTAINER_NOTE"] = f"，容器 `{c}`" if c else ""
@@ -131,7 +136,46 @@ def build_values(handoff, pairs):
     else:
         v["PERSISTENCE_NOTE"] = (f"部署目标在容器可写层，Pod 重建（删除 Pod、更新 Deployment、{v['B_NAME']} 重启）后"
                                  "会恢复成镜像里的版本，需要重新部署")
+    set_db_values(v)
     return v
+
+
+IDENT = re.compile(r"^[A-Za-z0-9_$]+$")
+
+
+def set_db_values(v):
+    """数据库相关的值。本服务没有表时 DB_NAME 置空，生成的 skill 里不出现数据库内容。"""
+    tables = " ".join(v["DB_TABLES"].replace(",", " ").split())  # 逗号或空格分隔都行
+    v["DB_TABLES"] = tables
+    if not v["DB_NAME"] or not tables:
+        v["DB_NAME"] = v["DB_TABLES"] = v["DB_SEED"] = v["DB_MOCK_DIR"] = ""
+        v["DB_DESC"] = v["DB_SECTION"] = v["DB_DEBUG_ROW"] = ""
+        return
+    if v["DB_KIND"] not in ("", "mysql"):
+        die(f"DB_KIND={v['DB_KIND']!r}：目前只支持 MySQL（5.7 / 8.0）")
+    bad = [x for x in [v["DB_NAME"], *tables.split()] if not IDENT.match(x)]
+    if bad:
+        die(f"库名或表名只能包含字母、数字、下划线：{bad}")
+    v["DB_DEBUG_ROW"] = ("| 接口返回的数据不对、列表为空 | `D api <路径>` 看返回 | "
+                         "`D db \"SELECT …\"` 查对应的记录，分清是数据问题还是代码问题，见 `references/db.md` |")
+    v["DB_DESC"] = f"数据库：查询库 {v['DB_NAME']} 里本服务的表，导入 mock 数据，重置测试数据。"
+    tl = "、".join(f"`{x}`" for x in tables.split())
+    seed = f"`{v['DB_SEED']}`" if v["DB_SEED"] else "未配置（`D db-reset` 只清空，不导入）"
+    mock = f"`{v['DB_MOCK_DIR']}/`" if v["DB_MOCK_DIR"] else "未配置（`D db-mock` 时直接给出文件路径）"
+    v["DB_SECTION"] = f"""## 数据库
+
+{v['B_NAME']} 本机上的 MySQL，库 `{v['DB_NAME']}`。这个库所有服务共用，本服务的表是 {tl}；其他服务的表只能查，不能写。种子数据：{seed}；mock 数据：{mock}。
+
+| 要做的事 | 命令 |
+|---|---|
+| 查数据（只读） | `D db "SELECT * FROM {tables.split()[0]} ORDER BY id DESC LIMIT 20"` |
+| 本服务各表有多少行 | `D db-tables` |
+| 导入 mock 数据 | `D db-mock` 列出文件，再 `D db-mock --write <文件>` |
+| 清空并恢复成种子数据 | `D db-reset --write` |
+| 撤销上一次写操作 | `D db-restore --write` |
+
+查数据随时可以。带 `--write` 的命令会改动所有服务共用的库：先告诉用户要做什么、影响哪些表，用户同意后再执行。用法细节、安全检查和快照的位置见 `references/db.md`。
+"""
 
 
 def render(text, v, where):
@@ -139,6 +183,15 @@ def render(text, v, where):
     if leftover:
         die(f"{where} 里有未提供值的占位符：{', '.join(leftover)}")
     return PLACEHOLDER.sub(lambda m: v[m.group(1)], text)
+
+
+def is_generated(path):
+    """目录里的 SKILL.md 带 deploy-skill-gen 的生成标记，才算本脚本生成的。"""
+    try:
+        with open(os.path.join(path, "SKILL.md"), encoding="utf-8") as f:
+            return "deploy-skill-gen 于" in f.read()
+    except OSError:
+        return False
 
 
 def write_tree(root, outputs):
@@ -188,15 +241,24 @@ def main():
             rel = os.path.relpath(src, TEMPLATE_DIR)
             if rel.endswith(".tmpl"):  # 模板以 .tmpl 结尾，避免被 Agent 当成第二个 skill 加载
                 rel = rel[: -len(".tmpl")]
+            if rel == os.path.join("references", "db.md") and not v["DB_NAME"]:
+                continue  # 本服务不涉及数据库
             with open(src, encoding="utf-8") as f:
                 outputs.append((rel, render(f.read(), v, rel)))
 
-    # 旧版生成在 .claude/skills/ 下的真实目录，对比和迁移时都要考虑
-    legacy = os.path.join(repo, ".claude", "skills", v["SKILL_NAME"])
-    legacy_is_dir = os.path.isdir(legacy) and not os.path.islink(legacy) and os.path.realpath(legacy) != os.path.realpath(dest)
+    # 旧版：名字是 deploy-<服务名>，可能是 .agents/skills/ 或 .claude/skills/ 下的真实目录或符号链接
+    legacy_all = []
+    for d in dict.fromkeys([args.skills_dir, ".claude/skills", *args.link]):
+        lp = os.path.join(repo, d, v["OLD_SKILL_NAME"])
+        if os.path.lexists(lp):
+            legacy_all.append(lp)
+    # 指向生成目录的链接、悬空链接、带生成标记的目录算旧版；用户手写的同名 skill 不动
+    legacy_ours = [lp for lp in legacy_all if is_generated(lp) or (os.path.islink(lp) and not os.path.exists(lp))]
+    legacy_foreign = [lp for lp in legacy_all if lp not in legacy_ours]
+    legacy_dir = next((lp for lp in legacy_ours if os.path.isdir(lp)), None)
 
     if args.diff:
-        base = dest if os.path.exists(dest) else (legacy if legacy_is_dir else None)
+        base = dest if os.path.exists(dest) else legacy_dir
         if not base:
             print(f"{skill_rel} 还不存在，直接生成即可")
             return
@@ -210,11 +272,20 @@ def main():
     # 先检查所有冲突，全部通过再动文件
     if os.path.exists(dest) and not args.force:
         die(f"{skill_rel} 已存在。先用 --diff 看差异，经用户同意后再加 --force 覆盖")
+    if legacy_ours and not args.force:
+        die("旧版生成的 skill 还在：" + "、".join(os.path.relpath(lp, repo) for lp in legacy_ours)
+            + f"。新版改名为 {v['SKILL_NAME']}（部署和排查合在一起）。先用 --diff 看差异，"
+            "经用户同意后加 --force：会删除这些旧版目录和链接，避免两个 skill 同时被触发")
     for lp in links:
         if link_state(lp, dest) == "other" and not args.force:
-            what = "旧版生成的 deploy skill 目录" if os.path.realpath(lp) == os.path.realpath(legacy) and legacy_is_dir else "其他内容"
-            die(f"{os.path.relpath(lp, repo)} 已有{what}。先用 --diff 看差异，经用户同意后加 --force，会把它换成符号链接")
+            die(f"{os.path.relpath(lp, repo)} 已有其他内容。先用 --diff 看差异，经用户同意后加 --force，会把它换成符号链接")
 
+    for lp in sorted(legacy_ours, key=os.path.islink, reverse=True):  # 先删链接，再删目录
+        if os.path.islink(lp):
+            os.remove(lp)
+        elif os.path.isdir(lp):
+            shutil.rmtree(lp)
+        print(f"==> 已删除旧版 {os.path.relpath(lp, repo)}")
     if os.path.exists(dest):
         shutil.rmtree(dest)
     write_tree(dest, outputs)
@@ -248,9 +319,18 @@ def main():
         print(f"==> 容器里没有 sha256sum，上传校验改用：{v['SUM_CMD'] or '（跳过校验）'}")
     if v["LANG"] == "py" and v["PY_SYNC"] == "cat":
         print("==> 容器里没有 tar，Python 代码改为逐个文件写入（较慢）")
-    if os.path.isdir(legacy) and not os.path.islink(legacy):  # 迁移后这里已是符号链接，不再提示
-        print(f"==> 注意：旧版 {os.path.relpath(legacy, repo)} 仍然存在。确认不再需要后，"
-              f"用 --link .claude/skills --force 把它换成指向新版的符号链接")
+    for lp in legacy_foreign:
+        print(f"==> 注意：{os.path.relpath(lp, repo)} 不是 deploy-skill-gen 生成的，没有动它。"
+              f"它和 {v['SKILL_NAME']} 都管部署，Agent 可能选错，请用户决定是否保留")
+    if v["DB_NAME"]:
+        print(f"==> 数据库：{v['DB_NAME']}，本服务的表：{v['DB_TABLES']}")
+        for k in ("DB_SEED", "DB_MOCK_DIR"):
+            if v[k] and not os.path.exists(os.path.join(repo, v[k])):
+                print(f"==> 注意：{k}={v[k]} 在 repo 里不存在")
+    else:
+        print("==> 本服务不涉及数据库（没有 DB_NAME 或 DB_TABLES），生成的 skill 里没有数据库内容")
+    if not v["API_PORT"]:
+        print("==> 没有服务端口（API_PORT），api 子命令需要在调用时用 API_PORT=端口 指定")
 
 
 if __name__ == "__main__":
