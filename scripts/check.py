@@ -147,7 +147,7 @@ def check_shared(skills, fix):
 def check_syntax():
     with tempfile.TemporaryDirectory() as tmp:
         for dirpath, dirs, files in os.walk(ROOT):
-            dirs[:] = [x for x in dirs if x not in (".git", "dist", "runs", "__pycache__", "node_modules")]
+            dirs[:] = [x for x in dirs if x not in (".git", "runs", "__pycache__", "node_modules")]
             for f in files:
                 p = os.path.join(dirpath, f)
                 rel = os.path.relpath(p, ROOT)

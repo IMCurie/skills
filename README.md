@@ -105,7 +105,6 @@ skills/<分组>/README.md           这一组的使用说明
 skills/<分组>/<skill>/            一个 skill：SKILL.md + scripts/ references/ assets/
 scripts/install.sh                软链接或复制到各 Agent 的 skill 目录
 scripts/check.py                  规范和仓库约定检查
-scripts/build.py                  打包到 dist/
 tests/<分组>/                     测试，不随 skill 安装
 CHANGELOG.md
 ```
