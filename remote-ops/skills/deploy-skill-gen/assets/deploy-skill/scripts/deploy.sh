@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 由 deploy-skill-gen 于 {{GEN_DATE}} 生成，变量为当时探查到的实际值。
+# 兼容 macOS 自带的 bash 3.2 和 Linux 上的 bash 4/5。
 # A 上编译 -> 推进 B 上 Pod 的容器里 -> 容器内 systemctl 重启服务 -> 看日志
 # 默认通过 ssh 在 B 上执行 kubectl；若 A 本地已配好 kubectl，运行时设 KUBE_HOST= 改用本地。
 # 用法（任意目录下执行都会先切到 repo 根目录）:
@@ -20,6 +21,8 @@ REMOTE_SRC='{{REMOTE_SRC}}'       # Python：容器内代码目录
 GO_PKG='{{GO_PKG}}'               # Go main 包路径
 PY_SRC='{{PY_SRC}}'               # 本地 Python 源码目录
 GOARCH=${GOARCH:-{{GOARCH}}}      # B 的架构
+SUM_CMD='{{SUM_CMD}}'             # 容器里用来校验上传结果的命令；为空表示容器里没有，跳过校验
+PY_SYNC='{{PY_SYNC}}'             # Python 同步方式：tar（容器有 tar）或 cat（逐个文件写入）
 WAIT=${WAIT:-3}                   # 重启后等几秒再检查状态
 # ==========================
 
@@ -44,10 +47,19 @@ kx()  { local p=$1; shift; kctl -n "$NS" exec    "$p" ${C_OPT[@]+"${C_OPT[@]}"} 
 kxi() { local p=$1; shift; kctl -n "$NS" exec -i "$p" ${C_OPT[@]+"${C_OPT[@]}"} -- "$@"; }             # 带 stdin（传文件）
 
 find_pods() {
-  mapfile -t PODS < <(kctl -n "$NS" get pods -l "$SELECTOR" \
+  PODS=()
+  local p
+  while IFS= read -r p; do [[ -n "$p" ]] && PODS+=("$p"); done < <(kctl -n "$NS" get pods -l "$SELECTOR" \
     --field-selector=status.phase=Running -o name)
   [[ ${#PODS[@]} -gt 0 ]] || die "没找到 Running 的 Pod：-n $NS -l $SELECTOR"
   log "目标 Pod：${PODS[*]}"
+}
+
+# A 本地算校验和：Linux 有 sha256sum/md5sum；macOS 没有，改用 shasum / md5
+local_sum() {
+  if command -v "$SUM_CMD" >/dev/null 2>&1; then "$SUM_CMD" "$1" | cut -d' ' -f1
+  elif [[ $SUM_CMD == sha256sum ]]; then shasum -a 256 "$1" | cut -d' ' -f1
+  else md5 -q "$1"; fi
 }
 
 restart_svc() {
@@ -71,13 +83,17 @@ deploy_go() {
   mkdir -p dist
   CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" \
     go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o dist/app "$GO_PKG"
-  local sum; sum=$(sha256sum dist/app | cut -d' ' -f1)
+  local sum=""; [[ -n "$SUM_CMD" ]] && sum=$(local_sum dist/app)
   find_pods
   for pod in "${PODS[@]}"; do
     log "[$pod] 上传 → $REMOTE_BIN"
     kxi "$pod" sh -c "cat > '$REMOTE_BIN.new' && chmod 755 '$REMOTE_BIN.new'" < dist/app
-    [[ $(kx "$pod" sha256sum "$REMOTE_BIN.new" | cut -d' ' -f1) == "$sum" ]] \
-      || die "[$pod] 上传后校验不一致"
+    if [[ -n "$SUM_CMD" ]]; then
+      [[ $(kx "$pod" "$SUM_CMD" "$REMOTE_BIN.new" | cut -d' ' -f1) == "$sum" ]] \
+        || die "[$pod] 上传后校验不一致"
+    else
+      log "[$pod] 容器里没有 sha256sum / md5sum，跳过校验"
+    fi
     # 先备份，再用 mv 原子替换（直接覆盖正在运行的二进制会报 Text file busy）
     kx "$pod" sh -c "[ -f '$REMOTE_BIN' ] && cp -f '$REMOTE_BIN' '$REMOTE_BIN.prev'; mv -f '$REMOTE_BIN.new' '$REMOTE_BIN'"
     restart_svc "$pod"
@@ -93,8 +109,17 @@ deploy_py() {
     log "[$pod] 备份 $REMOTE_SRC → $REMOTE_SRC.prev"
     kx "$pod" sh -c "rm -rf '$REMOTE_SRC.prev'; mkdir -p '$REMOTE_SRC' && cp -a '$REMOTE_SRC' '$REMOTE_SRC.prev'"
     log "[$pod] 同步代码（覆盖写入，不删除容器里多出的文件）"
-    tar -C "$PY_SRC" --exclude='__pycache__' --exclude='.venv' --exclude='.git' -czf - . \
-      | kxi "$pod" tar -C "$REMOTE_SRC" --no-same-owner -xzf -
+    if [[ $PY_SYNC == tar ]]; then
+      tar -C "$PY_SRC" --exclude='__pycache__' --exclude='.venv' --exclude='.git' -czf - . \
+        | kxi "$pod" tar -C "$REMOTE_SRC" --no-same-owner -xzf -
+    else
+      # 容器里没有 tar：逐个文件流式写入，文件多时较慢
+      local f
+      while IFS= read -r f; do
+        f=${f#./}
+        kxi "$pod" sh -c "mkdir -p \"\$(dirname '$REMOTE_SRC/$f')\" && cat > '$REMOTE_SRC/$f'" < "$PY_SRC/$f"
+      done < <(cd "$PY_SRC" && find . -type f -not -path '*/__pycache__/*' -not -path './.venv/*' -not -path './.git/*')
+    fi
     echo "$VERSION" | kxi "$pod" sh -c "cat > '$REMOTE_SRC/VERSION'"
     restart_svc "$pod"
   done

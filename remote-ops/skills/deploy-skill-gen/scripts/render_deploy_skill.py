@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """把 assets/deploy-skill 模板渲染成 repo 里的项目专用 deploy skill。
 
-生成位置：<repo>/.claude/skills/deploy-<服务名>/
-完成后会把 CLAUDE.md 小节打印到 stdout，供询问用户后追加，本脚本不直接改 CLAUDE.md。
+默认生成位置：<repo>/.agents/skills/deploy-<服务名>/
+.agents/skills/ 是 Codex、Cursor 等多种 Coding Agent 共同读取的位置。只从自己专属目录读 skill
+的 Agent（例如 Claude Code 读 .claude/skills/），用 --link 在那个目录下建一个指向它的符号链接。
+
+本脚本只写 deploy skill 目录和 --link 指定的符号链接，不修改任何 Agent 指令文件（AGENTS.md、CLAUDE.md 等）。
 
 用法示例:
-  # 从 remote-ops-audit 保存的目标信息生成（--set 可覆盖其中的值）
-  python3 render_deploy_skill.py --repo . --from .claude/remote-ops/target.json
+  # 从 remote-ops-audit 写的交接文件生成（不传 --from 时自动找 .remote-ops/target.json）
+  python3 render_deploy_skill.py --repo .
+  # 同时让 Claude Code 能发现它
+  python3 render_deploy_skill.py --repo . --link .claude/skills
   # 只看和已有版本的差异，不写文件
-  python3 render_deploy_skill.py --repo . --from .claude/remote-ops/target.json --diff
-  # 不用 target.json，全部用 --set 指定
-  python3 render_deploy_skill.py --repo . \
-    --set SSH_HOST=b --set NS=app --set SELECTOR=app=myapp --set SERVICE=myapp \
-    --set LANG=go --set GOARCH=amd64 --set B_ARCH=x86_64 --set K3S_VERSION="k3s v1.31.4+k3s1" \
+  python3 render_deploy_skill.py --repo . --diff
+  # 不用交接文件，全部用 --set 指定
+  python3 render_deploy_skill.py --repo . \\
+    --set SSH_HOST=b --set NS=app --set SELECTOR=app=myapp --set SERVICE=myapp.service \\
+    --set LANG=go --set GOARCH=amd64 --set B_ARCH=x86_64 --set K3S_VERSION="k3s v1.31.4+k3s1" \\
     --set PERSISTENT=no --set REMOTE_BIN=/usr/local/bin/myapp --set GO_PKG=./cmd/myapp
-  可选: --set CONTAINER=xxx  --set CHECK_CMD="go test ./..."  --force（覆盖已存在的目录）
+  可选: --set CONTAINER=xxx  --set CHECK_CMD="make test"  --set HAS_SHA256SUM=no ...  --force
 """
 import argparse
 import datetime
@@ -25,32 +30,52 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from typing import NoReturn
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ASSETS = os.path.join(HERE, "..", "assets")
-TEMPLATE_DIR = os.path.join(ASSETS, "deploy-skill")
-CLAUDE_TMPL = os.path.join(ASSETS, "CLAUDE.md.tmpl")
+TEMPLATE_DIR = os.path.join(HERE, "..", "assets", "deploy-skill")
 
+HANDOFF_PATHS = [".remote-ops/target.json", ".claude/remote-ops/target.json"]  # 新位置优先，旧位置兼容
 REQUIRED = ["SSH_HOST", "NS", "SELECTOR", "SERVICE", "LANG", "GOARCH", "B_ARCH", "K3S_VERSION", "PERSISTENT"]
 LANG_REQUIRED = {"go": ["REMOTE_BIN", "GO_PKG"], "py": ["REMOTE_SRC", "PY_SRC"]}
 PLACEHOLDER = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
+MAX_NAME = 64  # Agent Skills 规范：name 不超过 64 个字符
 
 
-def die(msg):
+def die(msg) -> NoReturn:
     print(f"!! {msg}", file=sys.stderr)
     sys.exit(1)
 
 
-def build_values(pairs, from_file=None):
-    v = {}
+def yes(val):
+    return str(val).strip().lower() in ("yes", "true", "1")
+
+
+def load_handoff(repo, from_file):
+    """读交接文件。返回 (路径, 数据)；没有交接文件时返回 (None, {})。"""
     if from_file:
-        try:
-            with open(from_file, encoding="utf-8") as f:
-                data = json.load(f)
-        except (OSError, ValueError) as e:
-            die(f"读取 {from_file} 失败：{e}")
-        # 只取大写键（模板变量），audited_at 等元信息忽略
-        v.update({k: "" if val is None else str(val) for k, val in data.items() if k.isupper()})
+        path = from_file
+    else:
+        path = next((os.path.join(repo, p) for p in HANDOFF_PATHS if os.path.isfile(os.path.join(repo, p))), None)
+        if not path:
+            return None, {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        die(f"读取 {path} 失败：{e}")
+    # schema 1（旧版）没有 status 字段，按 ready 处理
+    status = data.get("status", "ready")
+    if status != "ready":
+        blockers = data.get("blockers") or ["（交接文件没有列出原因）"]
+        die(f"{path} 的 status 是 {status}，审计时还有阻塞项：\n   - " + "\n   - ".join(blockers)
+            + "\n   修复后重新跑 remote-ops-audit，status 变成 ready 后再生成。")
+    return path, data
+
+
+def build_values(handoff, pairs):
+    # 只取大写键（模板变量），audited_at、status 等元信息忽略
+    v = {k: "" if val is None else str(val) for k, val in handoff.items() if k.isupper()}
     for pair in pairs:
         key, sep, val = pair.partition("=")
         if not sep:
@@ -59,23 +84,36 @@ def build_values(pairs, from_file=None):
 
     lang = v.get("LANG", "")
     if lang not in LANG_REQUIRED:
-        die("LANG 必须是 go 或 py")
+        die(f"LANG 必须是 go 或 py，当前是 {lang!r}")
     missing = [k for k in REQUIRED + LANG_REQUIRED[lang] if not v.get(k)]
     if missing:
-        die("缺少必填项：" + ", ".join(missing))
+        die("缺少必填项：" + ", ".join(missing) + "（字段含义见 references/handoff.md）")
 
     for k in ("CONTAINER", "REMOTE_BIN", "REMOTE_SRC", "GO_PKG", "PY_SRC"):
         v.setdefault(k, "")
 
     # 由已有值推导出来的项
     slug = re.sub(r"\.service$", "", v["SERVICE"].lower())
-    v.setdefault("SERVICE_SLUG", re.sub(r"[^a-z0-9]+", "-", slug).strip("-"))
-    v["SKILL_DIR"] = f".claude/skills/deploy-{v['SERVICE_SLUG']}"
+    slug = re.sub(r"[^a-z0-9]+", "-", slug).strip("-")
+    v.setdefault("SERVICE_SLUG", slug)
+    v["SKILL_NAME"] = f"deploy-{v['SERVICE_SLUG']}"
+    if not v["SERVICE_SLUG"] or len(v["SKILL_NAME"]) > MAX_NAME:
+        die(f"skill 名 {v['SKILL_NAME']!r} 不合规（需要 1-{MAX_NAME} 个字符），用 --set SERVICE_SLUG=短名 指定")
     v["KUBE_HOST"] = v["SSH_HOST"]
     v["GEN_DATE"] = datetime.date.today().isoformat()
     c = v["CONTAINER"]
     v["C_FLAG"] = f"-c {c} " if c else ""
     v["CONTAINER_NOTE"] = f"，容器 `{c}`" if c else ""
+
+    # 容器里缺工具时自动换成备用做法，生成后不需要再手改 deploy.sh
+    if yes(v.get("HAS_SHA256SUM", "yes")):
+        v["SUM_CMD"] = "sha256sum"
+    elif yes(v.get("HAS_MD5SUM", "no")):
+        v["SUM_CMD"] = "md5sum"
+    else:
+        v["SUM_CMD"] = ""  # deploy.sh 会跳过校验，并打印提示
+    v["PY_SYNC"] = "tar" if yes(v.get("HAS_TAR", "yes")) else "cat"
+
     if lang == "go":
         v["TARGET_PATH"] = v["REMOTE_BIN"]
         v["TARGET_DESC"] = f"Go 二进制 `{v['REMOTE_BIN']}`（A 上编译 `{v['GO_PKG']}`，GOARCH={v['GOARCH']}）"
@@ -84,7 +122,7 @@ def build_values(pairs, from_file=None):
         v["TARGET_PATH"] = v["REMOTE_SRC"]
         v["TARGET_DESC"] = f"Python 源码目录 `{v['REMOTE_SRC']}`（来自本地 `{v['PY_SRC']}`）"
         v.setdefault("CHECK_CMD", f"python3 -m compileall -q {v['PY_SRC']} && ruff check {v['PY_SRC']}")
-    if v["PERSISTENT"].lower() in ("yes", "true", "1"):
+    if yes(v["PERSISTENT"]):
         v["PERSISTENCE_NOTE"] = "部署目标在持久卷上，Pod 重建后仍然保留"
     else:
         v["PERSISTENCE_NOTE"] = ("部署目标在容器可写层，Pod 重建（删除 Pod、更新 Deployment、B 重启）后"
@@ -107,18 +145,36 @@ def write_tree(root, outputs):
             f.write(content)
 
 
+def link_state(link_path, dest):
+    """返回 link_path 的状态：missing / ours / other。"""
+    if not os.path.lexists(link_path):
+        return "missing"
+    if os.path.islink(link_path) and os.path.realpath(link_path) == os.path.realpath(dest):
+        return "ours"
+    return "other"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--repo", default=".")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
-    ap.add_argument("--from", dest="from_file", help="读取 target.json（remote-ops-audit 保存的目标信息）")
+    ap.add_argument("--from", dest="from_file", help="交接文件路径；默认依次找 " + "、".join(HANDOFF_PATHS))
+    ap.add_argument("--skills-dir", default=".agents/skills", help="生成到哪个 skills 目录（相对 repo），默认 .agents/skills")
+    ap.add_argument("--link", action="append", default=[], metavar="DIR",
+                    help="在这个 skills 目录下建符号链接指向生成的 skill，可重复，例如 .claude/skills")
     ap.add_argument("--diff", action="store_true", help="只显示与已有版本的差异，不写文件")
-    ap.add_argument("--force", action="store_true", help="目标目录已存在时覆盖")
+    ap.add_argument("--force", action="store_true", help="目标目录或 --link 位置已有其他内容时覆盖")
     args = ap.parse_args()
 
-    v = build_values(args.set, args.from_file)
     repo = os.path.abspath(args.repo)
-    dest = os.path.join(repo, v["SKILL_DIR"])
+    handoff_path, handoff = load_handoff(repo, args.from_file)
+    if handoff_path:
+        print(f"==> 交接文件：{os.path.relpath(handoff_path, repo)}（审计于 {handoff.get('audited_at', '未知')}）")
+    v = build_values(handoff, args.set)
+    skill_rel = os.path.join(args.skills_dir, v["SKILL_NAME"])
+    v["SKILL_DIR"] = skill_rel
+    dest = os.path.join(repo, skill_rel)
+    links = [os.path.join(repo, d, v["SKILL_NAME"]) for d in args.link]
 
     # 先全部渲染到内存，确认没有遗漏的占位符后再写文件，避免写出半成品
     outputs = []
@@ -126,40 +182,71 @@ def main():
         for name in files:
             src = os.path.join(root, name)
             rel = os.path.relpath(src, TEMPLATE_DIR)
-            if rel.endswith(".tmpl"):  # 模板以 .tmpl 结尾，避免打包时被当成第二个 skill
+            if rel.endswith(".tmpl"):  # 模板以 .tmpl 结尾，避免被 Agent 当成第二个 skill 加载
                 rel = rel[: -len(".tmpl")]
             with open(src, encoding="utf-8") as f:
                 outputs.append((rel, render(f.read(), v, rel)))
+
+    # 旧版生成在 .claude/skills/ 下的真实目录，对比和迁移时都要考虑
+    legacy = os.path.join(repo, ".claude", "skills", v["SKILL_NAME"])
+    legacy_is_dir = os.path.isdir(legacy) and not os.path.islink(legacy) and os.path.realpath(legacy) != os.path.realpath(dest)
+
     if args.diff:
-        if not os.path.exists(dest):
-            print(f"{os.path.relpath(dest, repo)} 还不存在，直接生成即可")
+        base = dest if os.path.exists(dest) else (legacy if legacy_is_dir else None)
+        if not base:
+            print(f"{skill_rel} 还不存在，直接生成即可")
             return
         with tempfile.TemporaryDirectory() as tmp:
             write_tree(tmp, outputs)
-            r = subprocess.run(["diff", "-ru", "-I", "deploy-skill-gen 于", dest, tmp],
-                               capture_output=True, text=True)
-            print(r.stdout.replace(tmp, "<新生成>") or "与已有版本没有差异（生成日期除外）")
+            r = subprocess.run(["diff", "-ru", "-I", "deploy-skill-gen 于", base, tmp], capture_output=True, text=True)
+            print(f"对比对象：{os.path.relpath(base, repo)}")
+            print(r.stdout.replace(tmp, "<新生成>").replace(repo + os.sep, "") or "与已有版本没有差异（生成日期除外）")
         return
 
+    # 先检查所有冲突，全部通过再动文件
+    if os.path.exists(dest) and not args.force:
+        die(f"{skill_rel} 已存在。先用 --diff 看差异，经用户同意后再加 --force 覆盖")
+    for lp in links:
+        if link_state(lp, dest) == "other" and not args.force:
+            what = "旧版生成的 deploy skill 目录" if os.path.realpath(lp) == os.path.realpath(legacy) and legacy_is_dir else "其他内容"
+            die(f"{os.path.relpath(lp, repo)} 已有{what}。先用 --diff 看差异，经用户同意后加 --force，会把它换成符号链接")
+
     if os.path.exists(dest):
-        if not args.force:
-            die(f"{dest} 已存在。先用 --diff 看差异、经用户同意后再加 --force 覆盖")
         shutil.rmtree(dest)
     write_tree(dest, outputs)
-
     script = os.path.join(dest, "scripts", "deploy.sh")
     os.chmod(script, 0o755)
     r = subprocess.run(["bash", "-n", script], capture_output=True, text=True)
     if r.returncode != 0:
         die(f"deploy.sh 语法检查失败：{r.stderr.strip()}")
 
-    print(f"==> 已生成 {os.path.relpath(dest, repo)}/")
+    made_links = []
+    for lp in links:
+        state = link_state(lp, dest)
+        if state == "ours":
+            made_links.append(lp)
+            continue
+        if state == "other":
+            if os.path.isdir(lp) and not os.path.islink(lp):
+                shutil.rmtree(lp)
+            else:
+                os.remove(lp)
+        os.makedirs(os.path.dirname(lp), exist_ok=True)
+        os.symlink(os.path.relpath(dest, os.path.dirname(lp)), lp)  # 相对链接，repo 换位置或被别人 clone 后仍有效
+        made_links.append(lp)
+
+    print(f"==> 已生成 {skill_rel}/")
     for rel, _ in sorted(outputs):
         print(f"    {rel}")
-    with open(CLAUDE_TMPL, encoding="utf-8") as f:
-        snippet = render(f.read(), v, "CLAUDE.md.tmpl")
-    print("\n==> 建议追加到 CLAUDE.md 的小节（先征得用户同意）：\n")
-    print(snippet)
+    for lp in made_links:
+        print(f"==> 符号链接 {os.path.relpath(lp, repo)} -> {os.readlink(lp)}")
+    if v["SUM_CMD"] != "sha256sum":
+        print(f"==> 容器里没有 sha256sum，上传校验改用：{v['SUM_CMD'] or '（跳过校验）'}")
+    if v["LANG"] == "py" and v["PY_SYNC"] == "cat":
+        print("==> 容器里没有 tar，Python 代码改为逐个文件写入（较慢）")
+    if os.path.isdir(legacy) and not os.path.islink(legacy):  # 迁移后这里已是符号链接，不再提示
+        print(f"==> 注意：旧版 {os.path.relpath(legacy, repo)} 仍然存在。确认不再需要后，"
+              f"用 --link .claude/skills --force 把它换成指向新版的符号链接")
 
 
 if __name__ == "__main__":

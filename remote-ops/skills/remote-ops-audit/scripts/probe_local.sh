@@ -118,6 +118,19 @@ done
 manifests=$(list '\.ya?ml$' 500 | xargs -r grep -lE '^kind: *(Deployment|StatefulSet|DaemonSet)' 2>/dev/null | head -10)
 [ -n "$manifests" ] && kv k8s_manifests "$(echo $manifests)"
 [ -f Makefile ] && kv make_targets "$(grep -oE '^[A-Za-z0-9_.-]+:' Makefile | tr -d ':' | head -20 | tr '\n' ' ')"
-for f in deploy.sh CLAUDE.md AGENTS.md .claude; do [ -e "$f" ] && kv existing "$f"; done
 ds=$(list '(^|/)(scripts/)?deploy[^/]*\.sh$'); [ -n "$ds" ] && kv deploy_scripts "$(echo $ds)"
+# Agent 指令文件：只报告是否存在、是否提到部署，不修改
+for f in AGENTS.md CLAUDE.md GEMINI.md .cursorrules; do
+  [ -f "$f" ] && kv "agent_doc[$f]" "exists, deploy_mentions=$(grep -ciE 'deploy|部署|kubectl|systemctl' "$f" 2>/dev/null)"
+done
+# 已有的 deploy skill（.agents/skills 是跨 Agent 的位置；.claude/skills 是旧版生成位置）
+for d in .agents/skills .claude/skills .cursor/skills; do
+  for s in "$d"/deploy-*; do
+    [ -e "$s" ] && kv "deploy_skill[$s]" "$([ -L "$s" ] && echo "symlink -> $(readlink "$s")" || echo dir)"
+  done
+done
+# 交接文件（新位置优先，旧位置兼容）
+for f in .remote-ops/target.json .claude/remote-ops/target.json; do
+  [ -f "$f" ] && kv "handoff[$f]" "$(grep -oE '"(audited_at|status)": *"[^"]*"' "$f" | tr '\n' ' ')"
+done
 exit 0

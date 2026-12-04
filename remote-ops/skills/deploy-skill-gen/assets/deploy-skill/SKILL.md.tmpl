@@ -1,11 +1,13 @@
 ---
-name: deploy-{{SERVICE_SLUG}}
-description: 把本 repo 的服务 {{SERVICE}} 编译后部署到 B（ssh 别名 {{SSH_HOST}}）上的 k3s Pod（namespace {{NS}}，label {{SELECTOR}}）里，在容器内用 systemd 重启，并负责查看 journald 日志、回滚和远程排查问题。只要在这个 repo 里提到部署、发布、更新到 B、替换代码、重启服务、看日志、服务挂了或报错、回滚，即使没说“部署”两个字，也应使用。
+name: {{SKILL_NAME}}
+description: 把本 repo 的服务 {{SERVICE}} 部署到 B（ssh 别名 {{SSH_HOST}}）上的 k3s Pod（namespace {{NS}}，label {{SELECTOR}}）：在 A 上编译或打包，推进容器，用 systemd 重启，然后看 journald 日志；也负责回滚和远程排查。适用于在这个 repo 里部署、发布、更新到 B，重启服务，看日志，服务挂了或报错，回滚。
 ---
 
 # 部署 {{SERVICE}} 到 B
 
-> 本 skill 由 deploy-skill-gen 于 {{GEN_DATE}} 根据探查结果生成。如果环境变了，比如找不到 Pod、路径不存在、换了 namespace，不要临时改命令硬上，而是用 deploy-skill-gen 重新生成本 skill（环境本身有问题时，先跑 remote-ops-audit 检查）。临时改出来的命令没有经过探查验证，容易在正在跑的服务上出错。
+> 本 skill 由 deploy-skill-gen 于 {{GEN_DATE}} 根据探查结果生成。环境变了时（比如找不到 Pod、路径不存在、换了 namespace），用 deploy-skill-gen 重新生成本 skill；环境本身有问题时，先跑 remote-ops-audit。临时改出来的命令没有经过探查验证，容易在正在跑的服务上出错。
+>
+> 下面的命令都以 repo 根目录为当前目录。用的是 bash 和 ssh，与使用哪种 Coding Agent 无关。
 
 ## 目标环境
 
@@ -38,7 +40,7 @@ description: 把本 repo 的服务 {{SERVICE}} 编译后部署到 B（ssh 别名
 ## 失败时怎么办
 
 - `deploy.sh` 以非 0 退出时，已经打印了 `systemctl status` 和最近 100 行日志，先读这些。
-- **代码问题：** 在本地修改代码，然后重新部署。不要直接改容器里的文件来修 bug，那样 repo 和线上运行的代码就不一致了，下次部署会把修复冲掉。
+- **代码问题：** 在本地改代码，然后重新部署。这样 repo 始终和线上运行的代码一致；直接改容器里的文件，下次部署时修复会被冲掉。
 - **服务需要先恢复：** 一时修不好又不能让服务停着，就执行 `rollback {{LANG}}`，并告诉用户已经回滚。
 - **环境问题：** 比如找不到 Pod、权限不足、路径不存在，就停下来告诉用户：环境配置有问题建议跑 remote-ops-audit，目标变了建议用 deploy-skill-gen 重新生成。
 
@@ -69,6 +71,5 @@ ssh {{SSH_HOST}} 'kubectl -n {{NS}} get events --sort-by=.lastTimestamp' | tail 
 ## 规则
 
 - **远程命令整条用单引号包住。** A 上的 zsh 会在本地展开 `*` 和 `[ ]`，匹配不上时直接报错，命令根本发不到 B。
-- **不用不会退出的命令。** 比如 `logs -f`、`get -w`、`journalctl -f`，它们会让执行卡住。需要持续观察时，隔一会儿执行一次带 `--since` 的命令。
-- **不执行 `kubectl delete / edit / apply / scale`，也不改 Deployment。** 这些操作会重建 Pod 或影响 B 上的其他服务，超出了本 skill 的范围。确实需要时先问用户。
-- **除了部署目标 `{{TARGET_PATH}}`，不修改容器里的其他文件。**
+- **只用会自己退出的命令。** 需要持续观察时，隔一会儿执行一次带 `--since` 的命令。`logs -f`、`get -w`、`journalctl -f` 这类命令不会退出，会让执行卡住。
+- **改动只限于部署目标 `{{TARGET_PATH}}` 和 systemd 重启。** `kubectl delete / edit / apply / scale` 和修改 Deployment 会重建 Pod 或影响 B 上的其他服务，超出了本 skill 的范围，确实需要时先问用户。
