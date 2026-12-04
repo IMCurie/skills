@@ -4,6 +4,8 @@
 
 ## 安装
 
+现在有两个分组：`remote-ops`（远程部署与调试）和 `go`（Go 开发），下面的例子以 `remote-ops` 为例，装别的分组换成对应的名字。
+
 插件方式由 Agent 自己管理，按分组装、按分组卸载；软链接方式直接指向本仓库，改完新开会话就生效。**每个 Agent 只选一种**，两种都装会出现两份同名 skill。
 
 下面的命令都在本仓库根目录执行，`"$PWD"` 就是仓库的路径。仓库推到 GitHub 后，Claude Code 和 Codex 可以把它换成 `<用户名>/skills`，pi 换成 `git:github.com/<用户名>/skills`。
@@ -88,6 +90,12 @@ npx skills@latest add "$PWD" -a <agent>
 1. “检查一下从这台机器部署到 k3s 节点的环境，ssh 别名 b。”按清单修好 ⛔ 阻塞项，再检查一次。
 2. “为这个 repo 生成运维 skill。”
 3. 之后直接说“部署一下”“看看最近的报错”“查一下 xx 表”。
+
+### go：Go 开发
+
+完整说明见 [skills/go/README.md](skills/go/README.md)。
+
+- **[go-test-review](skills/go/go-test-review/SKILL.md)**：review Go 测试代码和 AI 改过的 Go 代码，最先检查有没有“为了让测试通过而改代码”（改期望值、削弱断言、跳过或删除测试、业务代码里针对测试特判、放松 CI 配置），再按 Go 官方测试规范逐项检查。只报告，不改代码。
 
 ## 维护
 
