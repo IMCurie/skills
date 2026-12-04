@@ -9,7 +9,7 @@ main() {
   kv()  { printf '%s: %s\n' "$1" "$2"; }
   T()   { timeout 15 "$@"; }
 
-  sec "B 系统"
+  sec "远程节点系统"
   kv hostname "$(hostname)"
   kv os "$( (. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME") || uname -s)"
   kv arch "$(uname -m)"
@@ -22,7 +22,7 @@ main() {
   kv disk_root "$(df -h / 2>/dev/null | awk 'NR==2{print $4" free / "$2}')"
   [ -d /var/lib/rancher ] && kv disk_rancher "$(df -h /var/lib/rancher 2>/dev/null | awk 'NR==2{print $4" free / "$2}')"
 
-  sec "B 权限"
+  sec "远程节点权限"
   if sudo -n true 2>/dev/null; then
     kv sudo_nopasswd "yes (all commands)"
   else
@@ -31,7 +31,7 @@ main() {
     [ -n "$rules" ] && kv sudo_nopasswd_rules "$rules"
   fi
 
-  sec "B Kubernetes"
+  sec "远程节点 Kubernetes"
   if command -v k3s >/dev/null 2>&1; then kv k3s "$(k3s --version 2>&1 | head -1)"; else kv k3s "MISSING"; fi
   for s in k3s k3s-agent; do st=$(systemctl is-active "$s" 2>/dev/null); kv "service[$s]" "${st:-unknown}"; done
   for t in kubeadm microk8s k0s rke2; do command -v "$t" >/dev/null 2>&1 && kv other_distro "$t"; done
@@ -52,15 +52,15 @@ main() {
 
   if [ -n "$K" ]; then
     kv server_version "$($K version 2>/dev/null | grep -i '^server' | head -1)"
-    sec "B 节点"
+    sec "集群节点"
     $K get nodes -o wide 2>&1 | head -10
-    sec "B Pods（不含 kube-system）"
+    sec "Pods（不含 kube-system）"
     $K get pods -A --no-headers -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,PHASE:.status.phase,RESTARTS:.status.containerStatuses[*].restartCount,OWNER:.metadata.ownerReferences[0].kind,LABELS:.metadata.labels' 2>&1 \
       | grep -v '^kube-system ' | head -80
     kv kube_system_pods "$($K get pods -n kube-system --no-headers 2>/dev/null | wc -l)"
   fi
 
-  sec "B 其他工具"
+  sec "远程节点其他工具"
   for t in docker crictl tar rsync journalctl jq; do kv "$t" "$(command -v "$t" || echo MISSING)"; done
 }
 

@@ -100,6 +100,8 @@ def build_values(handoff, pairs):
     if not v["SERVICE_SLUG"] or len(v["SKILL_NAME"]) > MAX_NAME:
         die(f"skill 名 {v['SKILL_NAME']!r} 不合规（需要 1-{MAX_NAME} 个字符），用 --set SERVICE_SLUG=短名 指定")
     v["KUBE_HOST"] = v["SSH_HOST"]
+    if not v.get("B_NAME"):  # 交接文件没有 B 的主机名时，用 SSH 别名称呼它
+        v["B_NAME"] = v["SSH_HOST"]
     v["GEN_DATE"] = datetime.date.today().isoformat()
     c = v["CONTAINER"]
     v["C_FLAG"] = f"-c {c} " if c else ""
@@ -116,7 +118,7 @@ def build_values(handoff, pairs):
 
     if lang == "go":
         v["TARGET_PATH"] = v["REMOTE_BIN"]
-        v["TARGET_DESC"] = f"Go 二进制 `{v['REMOTE_BIN']}`（A 上编译 `{v['GO_PKG']}`，GOARCH={v['GOARCH']}）"
+        v["TARGET_DESC"] = f"Go 二进制 `{v['REMOTE_BIN']}`（本机编译 `{v['GO_PKG']}`，GOARCH={v['GOARCH']}）"
         v.setdefault("CHECK_CMD", "go vet ./... && go test ./...")
     else:
         v["TARGET_PATH"] = v["REMOTE_SRC"]
@@ -125,7 +127,7 @@ def build_values(handoff, pairs):
     if yes(v["PERSISTENT"]):
         v["PERSISTENCE_NOTE"] = "部署目标在持久卷上，Pod 重建后仍然保留"
     else:
-        v["PERSISTENCE_NOTE"] = ("部署目标在容器可写层，Pod 重建（删除 Pod、更新 Deployment、B 重启）后"
+        v["PERSISTENCE_NOTE"] = (f"部署目标在容器可写层，Pod 重建（删除 Pod、更新 Deployment、{v['B_NAME']} 重启）后"
                                  "会恢复成镜像里的版本，需要重新部署")
     return v
 

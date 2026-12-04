@@ -8,7 +8,8 @@ sec() { printf '\n## %s\n' "$1"; }
 kv()  { printf '%s: %s\n' "$1" "$2"; }
 
 # ---------- A 系统 ----------
-sec "A 系统"
+sec "本机系统"
+kv hostname "$(hostname -s 2>/dev/null || hostname)"
 kv os "$( (. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME") || uname -s)"
 kv kernel_arch "$(uname -rm)"
 kv user "$(id -un)"
@@ -18,7 +19,7 @@ for f in "$HOME/.zshenv" "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$
 done
 
 # ---------- A 工具 ----------
-sec "A 工具"
+sec "本机工具"
 for t in ssh bash zsh git go python3 jq ruff tar sha256sum timeout curl kubectl docker rsync make; do
   p=$(command -v "$t" 2>/dev/null) || { kv "$t" "MISSING"; continue; }
   case $t in

@@ -1,6 +1,6 @@
 ---
 name: deploy-skill-gen
-description: 为当前 repo 生成或更新项目专用的 deploy skill（写到 .agents/skills/deploy-服务名/）。生成的 skill 封装了把服务部署到 B 上 k3s Pod 内 systemd 服务的全过程：A 编译 Go 或打包 Python、推进容器、systemctl 重启、看 journald 日志、回滚。读取 remote-ops-audit 写的 .remote-ops/target.json，生成前验证目标，生成后只读自检。适用于：生成部署 skill；重新生成部署 skill；服务名、路径或 namespace 变了，需要更新部署方式。
+description: 为当前 repo 生成或更新项目专用的 deploy skill（写到 .agents/skills/deploy-服务名/）。生成的 skill 封装了把服务部署到 k3s 节点上 Pod 内 systemd 服务的全过程：本机编译 Go 或打包 Python、推进容器、systemctl 重启、看 journald 日志、回滚。读取 remote-ops-audit 写的 .remote-ops/target.json，生成前验证目标，生成后只读自检。适用于：生成部署 skill；重新生成部署 skill；服务名、路径或 namespace 变了，需要更新部署方式。
 ---
 
 # 生成项目专用的 deploy skill
@@ -15,6 +15,8 @@ description: 为当前 repo 生成或更新项目专用的 deploy skill（写到
 生成器只写 deploy skill 目录，以及第 3 步里的符号链接。AGENTS.md、CLAUDE.md 这类 Agent 指令文件不在它的产出范围内。
 
 `<skill-dir>` 指本文件所在的目录。
+
+本文件用 A 指运行 Agent 的本机，用 B 指 k3s 节点。对用户说话时换成具体名字：A 说“本机”或它的 hostname，B 用交接文件里的 `B_NAME`（没有时用 `SSH_HOST`）。生成的 deploy skill 会提交到 git、给团队共用，每个人的本机都不同，所以模板里称 A 为“本机”，称 B 为 `B_NAME`。
 
 ## 进度清单
 
@@ -104,7 +106,7 @@ python3 <skill-dir>/scripts/render_deploy_skill.py --repo . [--set K=V ...] [--l
 
 ```
 已生成 .agents/skills/deploy-<服务名>/（另有链接：<链接位置，没有就省略这一行>）
-- 目标：<SSH_HOST> · <NS>/<SELECTOR> · <SERVICE> · <部署路径>（<持久 / 临时>）
+- 目标：<B_NAME>（ssh 别名 <SSH_HOST>）· <NS>/<SELECTOR> · <SERVICE> · <部署路径>（<持久 / 临时>）
 - 自检：deploy.sh status → <结果>
 - 自动调整：<sha256sum / tar 的替代做法，没有就写“无”>
 - 第一次部署：.agents/skills/deploy-<服务名>/scripts/deploy.sh <go|py>

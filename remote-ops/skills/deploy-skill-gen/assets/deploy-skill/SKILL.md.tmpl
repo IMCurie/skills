@@ -1,9 +1,9 @@
 ---
 name: {{SKILL_NAME}}
-description: 把本 repo 的服务 {{SERVICE}} 部署到 B（ssh 别名 {{SSH_HOST}}）上的 k3s Pod（namespace {{NS}}，label {{SELECTOR}}）：在 A 上编译或打包，推进容器，用 systemd 重启，然后看 journald 日志；也负责回滚和远程排查。适用于在这个 repo 里部署、发布、更新到 B，重启服务，看日志，服务挂了或报错，回滚。
+description: 把本 repo 的服务 {{SERVICE}} 部署到 {{B_NAME}}（ssh 别名 {{SSH_HOST}}）上的 k3s Pod（namespace {{NS}}，label {{SELECTOR}}）：在本机编译或打包，推进容器，用 systemd 重启，然后看 journald 日志；也负责回滚和远程排查。适用于在这个 repo 里部署、发布、更新到 {{B_NAME}}，重启服务，看日志，服务挂了或报错，回滚。
 ---
 
-# 部署 {{SERVICE}} 到 B
+# 部署 {{SERVICE}} 到 {{B_NAME}}
 
 > 本 skill 由 deploy-skill-gen 于 {{GEN_DATE}} 根据探查结果生成。环境变了时（比如找不到 Pod、路径不存在、换了 namespace），用 deploy-skill-gen 重新生成本 skill；环境本身有问题时，先跑 remote-ops-audit。临时改出来的命令没有经过探查验证，容易在正在跑的服务上出错。
 >
@@ -13,7 +13,7 @@ description: 把本 repo 的服务 {{SERVICE}} 部署到 B（ssh 别名 {{SSH_HO
 
 | 项 | 值 |
 |---|---|
-| B | ssh 别名 `{{SSH_HOST}}`，架构 {{B_ARCH}}，{{K3S_VERSION}} |
+| k3s 节点 | {{B_NAME}}，ssh 别名 `{{SSH_HOST}}`，架构 {{B_ARCH}}，{{K3S_VERSION}} |
 | Pod | namespace `{{NS}}`，label `{{SELECTOR}}`{{CONTAINER_NOTE}} |
 | 服务 | 容器内 systemd 服务 `{{SERVICE}}` |
 | 部署产物 | {{TARGET_DESC}} |
@@ -32,7 +32,7 @@ description: 把本 repo 的服务 {{SERVICE}} 部署到 B（ssh 别名 {{SSH_HO
 
 ## 部署流程
 
-1. **先在本地检查：** `{{CHECK_CMD}}`。能在本地发现的错误不要留到 B 上才发现，因为远程走一轮要编译、传输、重启，又慢又会打断服务。
+1. **先在本地检查：** `{{CHECK_CMD}}`。能在本地发现的错误不要留到 {{B_NAME}} 上才发现，因为远程走一轮要编译、传输、重启，又慢又会打断服务。
 2. **执行部署。** 脚本会依次编译、上传并校验、备份旧版本、重启服务、检查服务是否起来，最后打印最近的日志。
 3. **确认跑的是新版本。** 在输出的日志里找启动时打印的版本号（commit 短哈希）。Go 编译时已经通过 `-X main.version` 注入了版本号，Python 的版本号写在源码目录下的 `VERSION` 文件里。如果服务启动时不打印版本号，就建议用户加上，否则没法确认新代码已经生效。
 4. **部署后再观察一会儿。** 执行 `logs 100`，看有没有启动之后才出现的报错。
@@ -70,6 +70,6 @@ ssh {{SSH_HOST}} 'kubectl -n {{NS}} get events --sort-by=.lastTimestamp' | tail 
 
 ## 规则
 
-- **远程命令整条用单引号包住。** A 上的 zsh 会在本地展开 `*` 和 `[ ]`，匹配不上时直接报错，命令根本发不到 B。
+- **远程命令整条用单引号包住。** 本机的 zsh 会在本地展开 `*` 和 `[ ]`，匹配不上时直接报错，命令根本发不到 {{B_NAME}}。
 - **只用会自己退出的命令。** 需要持续观察时，隔一会儿执行一次带 `--since` 的命令。`logs -f`、`get -w`、`journalctl -f` 这类命令不会退出，会让执行卡住。
-- **改动只限于部署目标 `{{TARGET_PATH}}` 和 systemd 重启。** `kubectl delete / edit / apply / scale` 和修改 Deployment 会重建 Pod 或影响 B 上的其他服务，超出了本 skill 的范围，确实需要时先问用户。
+- **改动只限于部署目标 `{{TARGET_PATH}}` 和 systemd 重启。** `kubectl delete / edit / apply / scale` 和修改 Deployment 会重建 Pod 或影响 {{B_NAME}} 上的其他服务，超出了本 skill 的范围，确实需要时先问用户。

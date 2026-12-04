@@ -4,6 +4,8 @@
 
 适用环境：A 和 B 都是 Linux，在同一内网；B 运行 k3s；业务服务跑在某个 Pod 里，由容器内的 systemd 管理。
 
+本文档用 A 指运行 Agent 的开发机，用 B 指 k3s 节点。实际使用时，Agent 提问、写清单、生成 deploy skill 都会改用具体名字：开发机用它的 hostname，k3s 节点用它的 hostname 加 SSH 别名，例如“dev-01 → k3s-node-2（ssh 别名 b）”。生成的 deploy skill 会提交给团队共用，所以里面把开发机统一称为“本机”。
+
 两个 skill 都遵循 [Agent Skills 规范](https://agentskills.io/specification)（`SKILL.md` + `scripts/` / `references/` / `assets/`），不依赖任何一种 Agent 专有的工具。Claude Code、Codex、Cursor、Gemini CLI 等支持 skill 的 Agent 都能用。
 
 ## 包含的 skill

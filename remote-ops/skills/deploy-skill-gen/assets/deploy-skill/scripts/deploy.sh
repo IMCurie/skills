@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 由 deploy-skill-gen 于 {{GEN_DATE}} 生成，变量为当时探查到的实际值。A 和 B 都是 Linux。
-# A 上编译 -> 推进 B 上 Pod 的容器里 -> 容器内 systemctl 重启服务 -> 看日志
-# 默认通过 ssh 在 B 上执行 kubectl；若 A 本地已配好 kubectl，运行时设 KUBE_HOST= 改用本地。
+# 由 deploy-skill-gen 于 {{GEN_DATE}} 生成，变量为当时探查到的实际值。本机和 {{B_NAME}} 都是 Linux。
+# 本机编译 -> 推进 {{B_NAME}} 上 Pod 的容器里 -> 容器内 systemctl 重启服务 -> 看日志
+# 默认通过 ssh 在 {{B_NAME}} 上执行 kubectl；若本机已配好 kubectl，运行时设 KUBE_HOST= 改用本地。
 # 用法（任意目录下执行都会先切到 repo 根目录）:
 #   deploy.sh go | py           编译/同步并部署
 #   deploy.sh rollback go|py    换回上一版并重启
@@ -19,7 +19,7 @@ REMOTE_BIN='{{REMOTE_BIN}}'       # Go：容器内二进制路径
 REMOTE_SRC='{{REMOTE_SRC}}'       # Python：容器内代码目录
 GO_PKG='{{GO_PKG}}'               # Go main 包路径
 PY_SRC='{{PY_SRC}}'               # 本地 Python 源码目录
-GOARCH=${GOARCH:-{{GOARCH}}}      # B 的架构
+GOARCH=${GOARCH:-{{GOARCH}}}      # {{B_NAME}} 的架构
 SUM_CMD='{{SUM_CMD}}'             # 容器里用来校验上传结果的命令；为空表示容器里没有，跳过校验
 PY_SYNC='{{PY_SYNC}}'             # Python 同步方式：tar（容器有 tar）或 cat（逐个文件写入）
 WAIT=${WAIT:-3}                   # 重启后等几秒再检查状态
@@ -30,7 +30,7 @@ VERSION=$(git rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M%S)
 log() { echo "==> $*"; }
 die() { echo "!! $*" >&2; exit 1; }
 
-# kubectl 在哪执行：KUBE_HOST=<ssh 别名> 表示通过 ssh 在 B 上执行；留空则用 A 本地的 kubectl
+# kubectl 在哪执行：KUBE_HOST=<ssh 别名> 表示通过 ssh 在 {{B_NAME}} 上执行；留空则用本机的 kubectl
 KUBE_HOST=${KUBE_HOST-{{KUBE_HOST}}}
 kctl() {
   if [[ -n "$KUBE_HOST" ]]; then
@@ -94,7 +94,7 @@ deploy_go() {
 }
 
 deploy_py() {
-  log "语法检查（用 A 的 python3）"
+  log "语法检查（用本机的 python3）"
   python3 -m compileall -q "$PY_SRC"
   find_pods
   for pod in "${PODS[@]}"; do

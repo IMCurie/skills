@@ -1,13 +1,23 @@
 ---
 name: remote-ops-audit
-description: 只读盘点“在 A 上编译，远程部署到 B 上 k3s Pod 内的 systemd 服务”这条链路的环境。探查 A 本机的工具链和 shell、当前 repo，并经 SSH 探查 B 的 k3s、kubectl 权限和目标 Pod；对照推荐基线输出“就绪 / 阻塞 / 建议 / 风险”清单，同时写出交接文件 .remote-ops/target.json 供 deploy-skill-gen 使用。适用于：准备或检查 A→B 的远程部署和调试环境；问 A 上要装什么、配什么；检查 B 或 Pod 的情况；要一份配置清单；deploy-skill-gen 提示缺少目标信息。
+description: 只读盘点“在本机（开发机）编译，远程部署到 k3s 节点上 Pod 内的 systemd 服务”这条链路的环境。探查本机的工具链和 shell、当前 repo，并经 SSH 探查 k3s 节点的 kubectl 权限和目标 Pod；对照推荐基线输出“就绪 / 阻塞 / 建议 / 风险”清单，同时写出交接文件 .remote-ops/target.json 供 deploy-skill-gen 使用。适用于：准备或检查从开发机远程部署、调试 k3s 里服务的环境；问本机要装什么、配什么；检查远程节点或 Pod 的情况；要一份配置清单；deploy-skill-gen 提示缺少目标信息。
 ---
 
-# A → B 远程部署环境盘点
+# 远程部署环境盘点
 
 场景：A 是 Linux 开发和编译机，Agent 在 A 上运行。B 是同一内网的 Linux k3s 节点，业务服务跑在 B 的某个 Pod 里，由容器内的 systemd 管理。目标链路是：A 编译 → 把产物推进 Pod → 容器内 `systemctl restart` → 看 journald 日志 → debug。
 
 审计回答两个问题：现在是什么样？还差什么，怎么补？
+
+## 称呼
+
+本文件用 A、B 指两个角色。对用户说话、提问和写清单时，一律换成具体名字，不出现“A”“B”：
+
+- **A 的名字：** `probe_local.sh` 输出的 `hostname`。
+- **B 的名字：** `probe_remote.sh` 输出的 `hostname`。第一次提到时带上 SSH 别名和 IP，例如“k3s-node-2（ssh 别名 b，192.168.1.20）”。第 3 步之前还不知道 hostname 时，先用 SSH 别名或用户给的地址。
+- **还都不知道时**（比如第 1 步之前提问），说“本机”和“k3s 节点”。
+
+B 的名字写进交接文件的 `B_NAME`，生成的 deploy skill 会用它来称呼 B。
 
 `<skill-dir>` 指本文件所在的目录。不同 Agent 的安装位置不同，例如 `~/.agents/skills/remote-ops-audit/`，或者插件缓存目录。
 
@@ -33,8 +43,8 @@ description: 只读盘点“在 A 上编译，远程部署到 B 上 k3s Pod 内�
 确实需要问时，只列探查不出来的那几项，用一条消息问完，例如：
 
 ```
-为了盘点 A → B 的部署环境，还需要你确认：
-1. B 的地址：SSH 别名，或者 IP + 登录用户（例如 192.168.1.20 / ops）
+为了盘点从 dev-01 部署到 k3s 节点的环境，还需要你确认：
+1. k3s 节点的地址：SSH 别名，或者 IP + 登录用户（例如 192.168.1.20 / ops）
 2. 目标服务是下面哪一个：app/myapp-7d9f（myapp.service）、app/worker-5c2b（worker.service）
 ```
 
@@ -61,7 +71,7 @@ description: 只读盘点“在 A 上编译，远程部署到 B 上 k3s Pod 内�
 bash <skill-dir>/scripts/probe_local.sh
 ```
 
-输出包括：A 的系统和 shell；各工具是否已装及版本；Go 环境；当前进程的环境变量，以及从零启动的非交互 zsh 能读到什么；`~/.ssh/config` 中各 Host 解析后的配置；repo 的语言和入口；repo 里已有的 systemd unit、Dockerfile、k8s 清单、部署脚本、deploy skill 和交接文件。
+输出包括：A 的 hostname（之后用它称呼 A）、系统和 shell；各工具是否已装及版本；Go 环境；当前进程的环境变量，以及从零启动的非交互 zsh 能读到什么；`~/.ssh/config` 中各 Host 解析后的配置；repo 的语言和入口；repo 里已有的 systemd unit、Dockerfile、k8s 清单、部署脚本、deploy skill 和交接文件。
 
 repo 里已有 `.remote-ops/target.json` 时，读一下它的 `audited_at` 和 `status`。这次审计的结果会覆盖它，在清单里注明和上次相比哪些变了。
 
@@ -91,7 +101,7 @@ ssh <B> 'bash -s' < <skill-dir>/scripts/probe_remote.sh
 
 输出包括：B 的系统、架构、登录用户和 shell，sudo 情况，k3s 版本和服务状态，kubectl 是否免 sudo 可用，全部业务 Pod（带 label 和 owner）。
 
-**完成标准：** 知道 `kubectl_access` 的结果，并拿到了 Pod 列表；或者已经把 kubectl 不可用列为 ⛔。
+**完成标准：** 拿到了 B 的 `hostname`（之后用它称呼 B）和 `kubectl_access` 的结果，并拿到了 Pod 列表；或者已经把 kubectl 不可用列为 ⛔。
 
 ### 4. 确定目标 Pod 和服务，并探查
 
@@ -118,7 +128,7 @@ ssh <B> "bash -s -- <namespace> <pod> [服务名] [容器名]" < <skill-dir>/scr
 - **环境变量写进非交互 shell 能读到的文件。** 用户的 shell 是 zsh 时写进 `~/.zshenv`，原因见基线文件第 3.2 节。在清单里用一句话说明即可。
 - **⛔ 和 ⚠️ 的区别：** 会让部署跑不通的是 ⛔（免密登录、kubectl 权限、PID 1、找不到 Pod 或服务）；其余的都是 ⚠️。
 
-**完成标准：** 模板的每一节都有内容（没有就写“无”）；每个 ⛔ / ⚠️ 都带修复命令和验证命令；没有残留的 `{…}` 或 `<…>` 占位符。
+**完成标准：** 清单里的 A、B 都已换成具体名字；模板的每一节都有内容（没有就写“无”）；每个 ⛔ / ⚠️ 都带修复命令和验证命令；没有残留的 `{…}` 或 `<…>` 占位符。
 
 ### 6. 写交接文件，展示清单
 
