@@ -2,7 +2,7 @@
 
 在 A 机器上让 Coding Agent 替你完成这一整套工作：编译代码、替换 B 上 k3s Pod 里的服务、重启、看日志、调试。
 
-适用环境：A 和 B 在同一内网；B 运行 k3s；业务服务跑在某个 Pod 里，由容器内的 systemd 管理。
+适用环境：A 和 B 都是 Linux，在同一内网；B 运行 k3s；业务服务跑在某个 Pod 里，由容器内的 systemd 管理。
 
 两个 skill 都遵循 [Agent Skills 规范](https://agentskills.io/specification)（`SKILL.md` + `scripts/` / `references/` / `assets/`），不依赖任何一种 Agent 专有的工具。Claude Code、Codex、Cursor、Gemini CLI 等支持 skill 的 Agent 都能用。
 
@@ -56,7 +56,7 @@ B：192.168.1.20，登录用户 ops（或者 ssh 别名 b）
 
 ## 前提
 
-- **A：** bash（macOS 自带的 3.2 就够）、ssh、git、python3；Go 项目还需要 Go。A 上不需要装 kubectl，它通过 ssh 在 B 上执行。
+- **A：** Linux，装有 bash、ssh、git、python3；Go 项目还需要 Go。只支持 Linux，macOS 和 Windows 不在支持范围内（Windows 可以在 WSL2 里运行）。A 上不需要装 kubectl，它通过 ssh 在 B 上执行。
 - **B：** A 能用密钥免密登录 B，B 上的登录用户不用 sudo 就能执行 kubectl。审计清单会告诉你怎么配。
 - **Pod：** 容器的 PID 1 是 systemd。如果不是，审计会说明替代方案。
 

@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# 由 deploy-skill-gen 于 {{GEN_DATE}} 生成，变量为当时探查到的实际值。
-# 兼容 macOS 自带的 bash 3.2 和 Linux 上的 bash 4/5。
+# 由 deploy-skill-gen 于 {{GEN_DATE}} 生成，变量为当时探查到的实际值。A 和 B 都是 Linux。
 # A 上编译 -> 推进 B 上 Pod 的容器里 -> 容器内 systemctl 重启服务 -> 看日志
 # 默认通过 ssh 在 B 上执行 kubectl；若 A 本地已配好 kubectl，运行时设 KUBE_HOST= 改用本地。
 # 用法（任意目录下执行都会先切到 repo 根目录）:
@@ -55,13 +54,6 @@ find_pods() {
   log "目标 Pod：${PODS[*]}"
 }
 
-# A 本地算校验和：Linux 有 sha256sum/md5sum；macOS 没有，改用 shasum / md5
-local_sum() {
-  if command -v "$SUM_CMD" >/dev/null 2>&1; then "$SUM_CMD" "$1" | cut -d' ' -f1
-  elif [[ $SUM_CMD == sha256sum ]]; then shasum -a 256 "$1" | cut -d' ' -f1
-  else md5 -q "$1"; fi
-}
-
 restart_svc() {
   local pod=$1
   log "[$pod] systemctl restart $SERVICE"
@@ -83,7 +75,7 @@ deploy_go() {
   mkdir -p dist
   CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" \
     go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o dist/app "$GO_PKG"
-  local sum=""; [[ -n "$SUM_CMD" ]] && sum=$(local_sum dist/app)
+  local sum=""; [[ -n "$SUM_CMD" ]] && sum=$("$SUM_CMD" dist/app | cut -d' ' -f1)
   find_pods
   for pod in "${PODS[@]}"; do
     log "[$pod] 上传 → $REMOTE_BIN"

@@ -29,7 +29,7 @@
 | ssh（openssh-client） | 必需 | 需要支持 `ssh -G`，即 OpenSSH 6.8 以上 |
 | bash | 必需 | deploy.sh 是 bash 脚本 |
 | git | 必需 | 用 commit 号当版本号 |
-| tar、sha256sum | 必需 | Linux 上一般已有。macOS 没有 sha256sum，deploy.sh 会自动改用 `shasum -a 256`，不用额外安装 |
+| tar、sha256sum | 必需 | 在 coreutils / tar 里，一般已有 |
 | go | repo 有 go.mod 时必需 | 版本不低于 go.mod 里的 `go` 指令；如果有 `toolchain` 指令，以它为准 |
 | python3 | repo 是 Python 时必需 | 小版本最好和容器内一致 |
 | jq | 建议 | 在 A 上处理 `ssh <B> kubectl ... -o json` 返回的 JSON |
@@ -39,16 +39,13 @@
 
 不需要的原因：Agent 要的是不交互、输出纯文本或 JSON、跑完就退出的命令。交互式 TUI 会让 Agent 卡住；sshpass 会把密码暴露在命令行里，应该用密钥登录替代。
 
-**安装命令**（按探查到的系统选择）：
+**安装命令**（Debian / Ubuntu；其他发行版按探查到的包管理器调整）：
 
 ```bash
-# Debian / Ubuntu
 sudo apt install -y openssh-client git jq python3 python3-venv tar
-# macOS（Homebrew）
-brew install jq python git
 ```
 
-- Go：Linux 从 go.dev/dl 下载对应版本，解压到 `/usr/local/go`；macOS 用 `brew install go`，或者下载官方 pkg。
+- Go：从 go.dev/dl 下载对应版本，解压到 `/usr/local/go`。
 - ruff：`python3 -m venv .venv && .venv/bin/pip install ruff`。
 - zsh 用户装完新工具后执行一次 `rehash`，否则 zsh 可能还用着旧的命令缓存。
 
@@ -95,7 +92,7 @@ ssh-copy-id -i ~/.ssh/id_ed25519_b.pub <user>@<ip>
 export PAGER=cat GIT_PAGER=cat SYSTEMD_PAGER=
 ```
 
-另外，Go 的路径要加进 PATH：Linux 是 `/usr/local/go/bin` 和 `$HOME/go/bin`；macOS 用 Homebrew 安装时是 `/opt/homebrew/bin`（Apple 芯片）或 `/usr/local/bin`（Intel）。
+另外，Go 的路径（`/usr/local/go/bin` 和 `$HOME/go/bin`）要加进 PATH。
 
 变量写在哪里，取决于用户的 shell：
 
@@ -151,6 +148,7 @@ export PAGER=cat GIT_PAGER=cat SYSTEMD_PAGER=
 | repo 里有 `*.service` 文件 | 可以和 Pod 内的 unit 对照 | ExecStart 或路径不一致时要指出来 |
 | repo 里已有 deploy.sh，或者已有 deploy skill（`.agents/skills/deploy-*`、`.claude/skills/deploy-*`） | 和生成的 deploy skill 功能重复 | 指出差异。旧版生成在 `.claude/skills/` 下的，重新生成时会迁移到 `.agents/skills/` |
 | AGENTS.md、CLAUDE.md 这类 Agent 指令文件里写了部署方式 | 可能和 deploy skill 冲突 | 在“风险”里指出，由用户决定要不要改。本插件不修改这些文件 |
+| A 不是 Linux（`probe_local.sh` 的 `os` 显示 Darwin、MINGW 等） | 本插件只支持 Linux，其他系统上的工具差异没有处理 | 列为 ⚠️（不阻塞生成，但不保证能跑通）：建议换到 Linux 机器，或者在 Linux 虚拟机 / WSL2 里运行 Agent |
 | SSH 连接失败 | B 的部分全部无法探查 | 免密登录列为第一个 ⛔；B 的部分标 ❔，其余照常完成；`target.json` 的 `status` 写 `blocked` |
 
 ## 6. 验证步骤（放在清单末尾）

@@ -5,7 +5,7 @@ description: 只读盘点“在 A 上编译，远程部署到 B 上 k3s Pod 内�
 
 # A → B 远程部署环境盘点
 
-场景：A 是开发和编译机，Agent 在 A 上运行。B 是同一内网的 k3s 节点，业务服务跑在 B 的某个 Pod 里，由容器内的 systemd 管理。目标链路是：A 编译 → 把产物推进 Pod → 容器内 `systemctl restart` → 看 journald 日志 → debug。
+场景：A 是 Linux 开发和编译机，Agent 在 A 上运行。B 是同一内网的 Linux k3s 节点，业务服务跑在 B 的某个 Pod 里，由容器内的 systemd 管理。目标链路是：A 编译 → 把产物推进 Pod → 容器内 `systemctl restart` → 看 journald 日志 → debug。
 
 审计回答两个问题：现在是什么样？还差什么，怎么补？
 
