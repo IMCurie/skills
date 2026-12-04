@@ -1,4 +1,6 @@
-# remote-ops
+# remote-ops：远程部署与调试
+
+> 本仓库 `remote-ops` 分组的使用说明，包含 `skills/remote-ops-doctor` 和 `skills/ops-skill-gen` 两个 skill。安装方式见[仓库 README](../README.md#安装)。
 
 在 A 机器上让 Coding Agent 替你完成这一整套工作：编译代码、替换 B 上 k3s Pod 里的服务、重启、看日志、调试。
 
@@ -48,13 +50,9 @@ B：192.168.1.20，登录用户 ops（或者 ssh 别名 b）
 
 ## 安装
 
-- **Claude（claude.ai / Claude Code）：** 作为插件上传或安装本目录。生成运维 skill 时，生成器会加上 `--link .claude/skills`，让 Claude Code 也能发现它。
-- **Codex / Cursor / Gemini CLI 等：** 把 `skills/` 下的两个目录复制或软链到 `~/.agents/skills/`（用户级）或 `<repo>/.agents/skills/`（项目级）。例如：
+在仓库根目录执行 `scripts/install.sh -p remote-ops`，两个 skill 会同时装给 Claude Code、Codex、pi、dsh。其他安装方式（Claude Code 插件、claude.ai 上传）见[仓库 README](../README.md#安装)。
 
-  ```bash
-  mkdir -p ~/.agents/skills
-  ln -s "$PWD/skills/remote-ops-doctor" "$PWD/skills/ops-skill-gen" ~/.agents/skills/
-  ```
+生成运维 skill 时，生成器会加上 `--link .claude/skills`，让 Claude Code 也能在项目里发现它；其他 Agent 读 `.agents/skills/`。
 
 ## 前提
 
@@ -70,4 +68,6 @@ B：192.168.1.20，登录用户 ops（或者 ssh 别名 b）
 
 ## 维护
 
-`probe_pod.sh` 和 `references/handoff.md` 在两个 skill 里各有一份，这样每个 skill 单独安装也能用。修改后运行 `bash dev/check-sync.sh`，确认两份一致。
+`probe_pod.sh` 和 `references/handoff.md` 在两个 skill 里各有一份，这样每个 skill 单独安装也能用。以 `remote-ops-doctor` 里的那份为准：改完后在仓库根目录运行 `python3 scripts/check.py --fix`，把它同步到 `ops-skill-gen`。
+
+端到端测试（Docker 里搭开发机、k3s 节点和 MySQL 5.7，让 pi 和 dsh 实际跑一遍）在 `tests/remote-ops/e2e/`，结果和复现步骤见那里的 `RESULTS.md`。

@@ -5,7 +5,7 @@
 数据库：`ro-db` 跑 MySQL 5.7.44，和 ro-b 共用网络，从节点看就是本机上的数据库；库 `appdb` 里有 myapp、pyapp 和一个不属于任何 repo 的 billing 服务的表。节点上的客户端是 mysql-client 8.0（MySQL 5.7 没有 arm64 版本，ro-db 用 amd64 镜像模拟运行）。
 R1–R6 生成的 skill 还叫 `deploy-<服务名>`；R7 起是合并后的 `<服务名>-ops`（部署 + 排查 + 数据库）。
 测试时两个插件 skill 还叫 `remote-ops-audit` 和 `deploy-skill-gen`，之后改名为 `remote-ops-doctor` 和 `ops-skill-gen`（渲染脚本改名为 `render_ops_skill.py`）；下文保留测试当时的名字。
-两个 skill 通过 `~/.agents/skills/` 安装（README 写的用户级安装方式），每轮都是新会话，headless 运行。
+两个 skill 通过 `~/.agents/skills/` 安装（现在由仓库的 `scripts/install.sh -p remote-ops -a agents` 完成），每轮都是新会话，headless 运行。
 
 ## 得分
 
@@ -56,6 +56,8 @@ R1–R6 生成的 skill 还叫 `deploy-<服务名>`；R7 起是合并后的 `<�
 | 11 | 评分脚本用 `startswith("R1")` 判断轮次，R10 被套上了 R1 的检查 | R10 | 按轮次编号精确匹配 |
 
 ## 复现
+
+在本目录（`tests/remote-ops/e2e/`）下执行：
 
 ```bash
 ./up.sh                 # 搭环境（约 2 分钟）

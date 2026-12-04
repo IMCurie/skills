@@ -1,0 +1,19 @@
+{
+  "name": "personal-skills",
+  "owner": { "name": "imcurie" },
+  "metadata": {
+    "description": "个人 Agent Skills 合集。每个 skill 是 skills/ 下一个独立目录，遵循 Agent Skills 规范，Claude Code、Codex、pi、dsh 等都能用。",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "remote-ops",
+      "description": "在开发机上远程部署、调试 k3s 节点上 Pod 内由 systemd 管理的服务：诊断开发机、repo 与 k3s 节点（含节点本机的共用 MySQL）的环境并给出配置清单，再为 repo 生成项目专用的运维 skill（部署、回滚、看日志、调接口、查库、导 mock 数据）。",
+      "version": "0.3.0",
+      "source": "./",
+      "strict": false,
+      "skills": ["./skills/remote-ops-doctor", "./skills/ops-skill-gen"],
+      "keywords": ["k3s", "kubernetes", "systemd", "deploy", "debug", "mysql", "ssh", "go", "python"]
+    }
+  ]
+}

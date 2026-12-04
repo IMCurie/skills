@@ -1,0 +1,33 @@
+# Changelog
+
+按分组记录。版本号和 `.claude-plugin/marketplace.json` 里的 `version` 一致。
+
+## 仓库
+
+### 2026-12-04
+
+- 仓库从 `deploy` 改名为 `skills`，作为个人 skill 合集，remote-ops 成为其中一个分组。
+- 改用社区通行的布局：`skills/` 下平铺每个 skill，`.claude-plugin/marketplace.json` 定义分组。
+- 新增 `scripts/install.sh`（装到 Claude Code、Codex、pi、dsh）、`scripts/check.py`（规范检查和共享文件同步）、`scripts/build.py`（打 claude.ai 上传用的 zip）。
+- remote-ops 的使用说明移到 `docs/remote-ops.md`，端到端测试移到 `tests/remote-ops/e2e/`。
+
+## remote-ops
+
+### 0.3.0（2026-12-04）
+
+- 生成的 skill 由 `deploy-<服务名>` 改为 `<服务名>-ops`，部署、排查、数据库合在一起。用旧版生成器生成的目录在 `--force` 时自动迁移，手写的同名目录不动。
+- 两个 skill 改名：`remote-ops-audit` → `remote-ops-doctor`，`deploy-skill-gen` → `ops-skill-gen`。
+- `deploy.sh` 新增 `api`（调服务的 HTTP 接口）、`POD=`（只操作一个 Pod）。
+- 版本标记带改动指纹、部署人和时间；线上是别人部署的未提交版本时，要 `OVERWRITE=1` 才覆盖。
+- 数据库：诊断时找出本服务在共用 MySQL（5.7 / 8.0）里的表；`db` 只读查询，`db-mock` / `db-reset` / `db-restore` 只能写本服务的表，写之前自动快照。
+- 端到端测试：pi 和 dsh（DeepSeek V4.1 Flash）R1–R10 全部通过，见 `tests/remote-ops/e2e/RESULTS.md`。
+
+### 0.2.0
+
+- 两个 skill 遵循 Agent Skills 规范，不依赖 Claude 专有工具；不输出 AGENTS.md / CLAUDE.md。
+- 交接文件 `.remote-ops/target.json`（schema 2，ready / blocked）和诊断清单模板。
+- 只支持 Linux；对用户的输出用具体主机名，不用 A / B。
+
+### 0.1.0
+
+- 初始版本。

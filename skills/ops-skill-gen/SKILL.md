@@ -1,6 +1,7 @@
 ---
 name: ops-skill-gen
 description: 为当前 repo 生成或更新项目专用的运维 skill（写到 .agents/skills/服务名-ops/），部署和排查都在里面。它封装了 k3s 节点上 Pod 内 systemd 服务的全套操作：本机编译 Go 或打包 Python、推进容器、systemctl 重启、确认版本、回滚；看 journald 日志、调用服务的 HTTP 接口、在容器里执行只读命令；查询节点本机共用 MySQL 库里本服务的表、导入 mock 数据、重置测试数据。读取 remote-ops-doctor 写的 .remote-ops/target.json，生成前验证目标，生成后只读自检。适用于：生成部署或运维 skill；重新生成；服务名、路径、端口或 namespace 变了；把旧版 deploy-服务名 升级成新版。
+compatibility: 开发机和 k3s 节点都是 Linux。开发机需要 bash、ssh、git、python3（Go 项目还需要 Go），节点上的登录用户能免 sudo 执行 kubectl。
 ---
 
 # 生成项目专用的运维 skill（部署 + 排查）
