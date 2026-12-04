@@ -62,17 +62,6 @@ scripts/install.sh -a agents -p remote-ops    # 只装一组
 </details>
 
 <details>
-<summary><strong>claude.ai</strong>（上传 zip）</summary>
-
-```bash
-python3 scripts/build.py
-```
-
-在 claude.ai 上传 `dist/remote-ops-<版本>.zip`（整组，作为插件）或 `dist/skills/<skill>.zip`（单个 skill）。仓库改了之后，重新打包、重新上传。
-
-</details>
-
-<details>
 <summary><strong>其他 Agent</strong>（skills.sh，未实测）</summary>
 
 目录结构符合 [skills.sh](https://skills.sh) 的约定，Cursor、OpenCode、Gemini CLI 等可以试试：

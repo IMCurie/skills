@@ -6,8 +6,8 @@
 
 产物：
   dist/<分组>-<版本>.zip   插件包：.claude-plugin/plugin.json + skills/<name>/...
-                           claude.ai 上传插件、或别人不用 git 时安装用
-  dist/skills/<name>.zip   单个 skill：<name>/SKILL.md ...，claude.ai「上传 skill」用
+                           不方便用 git 时分发整组
+  dist/skills/<name>.zip   单个 skill：<name>/SKILL.md ...
 plugin.json 由 .claude-plugin/marketplace.json 里对应的分组生成，版本号只在那里维护。
 """
 import json
