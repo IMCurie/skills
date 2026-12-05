@@ -6,19 +6,17 @@
 
 现在有两个分组：`remote-ops`（远程部署与调试）和 `go`（Go 开发），下面的例子以 `remote-ops` 为例，装别的分组换成对应的名字。
 
-插件方式由 Agent 自己管理，按分组装、按分组卸载；软链接方式直接指向本仓库，改完新开会话就生效。**每个 Agent 只选一种**，两种都装会出现两份同名 skill。
-
-下面的命令都在本仓库根目录执行，`"$PWD"` 就是仓库的路径。仓库推到 GitHub 后，Claude Code 和 Codex 可以把它换成 `<用户名>/skills`，pi 换成 `git:github.com/<用户名>/skills`。
+插件方式由 Agent 自己管理，按分组装、按分组卸载；软链接方式指向你克隆下来的仓库，`git pull` 之后新开会话就生效。**每个 Agent 只选一种**，两种都装会出现两份同名 skill。
 
 <details>
 <summary><strong>Claude Code</strong>（插件）</summary>
 
 ```bash
-claude plugin marketplace add "$PWD"
-claude plugin install remote-ops@personal-skills
+claude plugin marketplace add IMCurie/skills
+claude plugin install remote-ops@imcurie-skills
 ```
 
-直接读仓库里的文件，不用手动更新。
+更新：`claude plugin marketplace update imcurie-skills`。
 
 </details>
 
@@ -26,11 +24,11 @@ claude plugin install remote-ops@personal-skills
 <summary><strong>Codex</strong>（插件）</summary>
 
 ```bash
-codex plugin marketplace add "$PWD"
-codex plugin add remote-ops@personal-skills
+codex plugin marketplace add IMCurie/skills
+codex plugin add remote-ops@imcurie-skills
 ```
 
-Codex 会把插件复制到 `~/.codex/plugins/cache/`。仓库改了之后，再运行一次 `codex plugin add remote-ops@personal-skills` 更新。
+更新：先运行 `codex plugin marketplace upgrade imcurie-skills`，再运行一次 `codex plugin add remote-ops@imcurie-skills`。
 
 </details>
 
@@ -38,10 +36,10 @@ Codex 会把插件复制到 `~/.codex/plugins/cache/`。仓库改了之后，再
 <summary><strong>pi</strong>（pi 包）</summary>
 
 ```bash
-pi install "$PWD"
+pi install git:github.com/IMCurie/skills
 ```
 
-pi 把整个仓库当作一个 pi 包，加载 `skills/` 下所有分组的 skill，直接读仓库，不用手动更新。只想装其中一组时，改用下面的软链接方式。
+pi 把整个仓库当作一个 pi 包，加载 `skills/` 下所有分组的 skill。更新用 `pi update`。只想装其中一组时，改用下面的软链接方式。
 
 </details>
 
@@ -49,15 +47,17 @@ pi 把整个仓库当作一个 pi 包，加载 `skills/` 下所有分组的 skil
 <summary><strong>dsh，以及其他读 <code>~/.agents/skills</code> 的 Agent</strong>（软链接）</summary>
 
 ```bash
+git clone https://github.com/IMCurie/skills.git
+cd skills
 scripts/install.sh -a agents                  # 全部
 scripts/install.sh -a agents -p remote-ops    # 只装一组
 ```
 
-`~/.agents/skills/` 是 Agent Skills 的公共目录，Codex、pi、dsh 都读。链接指向本仓库，不用手动更新。
+`~/.agents/skills/` 是 Agent Skills 的公共目录，Codex、pi、dsh 都读。链接指向克隆下来的仓库，更新时在仓库里 `git pull`。
 
 - 不带 `-a` 时同时装到 `~/.claude/skills/`，给 Claude Code 用。
 - 要装到 Agent 自己的目录，用 `-a codex`、`-a pi` 或 `-a dsh`。
-- 要拷到访问不到本仓库的机器上，加 `--copy`。
+- 要拷贝而不是链接（比如之后要删掉克隆的仓库），加 `--copy`。
 - `--list` 查看安装状态，`--uninstall` 卸载。
 - 目标位置已有同名的、不是本仓库装的 skill 时，跳过并提示，不会覆盖。
 
@@ -69,7 +69,7 @@ scripts/install.sh -a agents -p remote-ops    # 只装一组
 目录结构符合 [skills.sh](https://skills.sh) 的约定，Cursor、OpenCode、Gemini CLI 等可以试试：
 
 ```bash
-npx skills@latest add "$PWD" -a <agent>
+npx skills@latest add IMCurie/skills -a <agent>
 ```
 
 这条路线还没在本仓库上跑过。
@@ -122,3 +122,7 @@ CHANGELOG.md
 - **不写 Agent 指令文件。** skill 里不放 AGENTS.md / CLAUDE.md，运行时也不生成或修改它们。
 - **详细内容按需加载。** SKILL.md 正文不超过 500 行，细节放进 `references/`，并在 SKILL.md 里写明什么时候去读。
 - **改动记版本。** 改了某组的 skill，就把 `marketplace.json` 里这一组的 `version` 加一，并在 CHANGELOG.md 里记一笔。提交前运行 `python3 scripts/check.py`。
+
+## 许可证
+
+[MIT](LICENSE)

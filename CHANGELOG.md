@@ -4,6 +4,12 @@
 
 ## 仓库
 
+### 2026-12-04（准备公开发布）
+
+- 插件市场名由 `personal-skills` 改为 `imcurie-skills`。已按旧名安装的，删掉旧市场后重新添加。
+- README 的安装命令改为从 GitHub（`IMCurie/skills`）安装，不再用本地路径。
+- 新增 MIT LICENSE。
+
 ### 2026-12-04
 
 - 仓库从 `deploy` 改名为 `skills`，作为个人 skill 合集，remote-ops 成为其中一个分组。

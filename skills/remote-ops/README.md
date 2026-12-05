@@ -50,7 +50,7 @@ B：192.168.1.20，登录用户 ops（或者 ssh 别名 b）
 
 ## 安装
 
-两个 skill 要一起装。按 Agent 选一种方式，见[仓库 README](../../README.md#安装)，例如 Claude Code 用 `claude plugin install remote-ops@personal-skills`，dsh 用 `scripts/install.sh -a agents -p remote-ops`。
+两个 skill 要一起装。按 Agent 选一种方式，见[仓库 README](../../README.md#安装)，例如 Claude Code 用 `claude plugin install remote-ops@imcurie-skills`，dsh 用 `scripts/install.sh -a agents -p remote-ops`。
 
 生成运维 skill 时，生成器会加上 `--link .claude/skills`，让 Claude Code 也能在业务 repo 里发现它；其他 Agent 读 `.agents/skills/`。
 
