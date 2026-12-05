@@ -104,6 +104,6 @@ $D db-tables    # 仅在配置了 DB_TABLES 时执行
 - 目标：<B_NAME>，SSH 别名 <SSH_HOST> · <NS>/<SELECTOR> · <SERVICE> · <部署路径>，<持久 / 临时>
 - 自检：deploy.sh status → <结果>；deploy.sh api / → <HTTP 状态行，无端口写“未配置端口”>；deploy.sh db-tables → <各表行数，无数据库写“无”>
 - 自动调整：<sha256sum / tar 替代方案，无写“无”>
-- 怎么用：直接调用 <服务名>-ops 或说“部署”即部署当前分支（含未提交和未跟踪的改动），说“部署 xx 分支”则部署该分支最新提交；也可以说“回滚”“看看最近的报错”“调一下 /xxx 接口”。对应命令：.agents/skills/<服务名>-ops/scripts/deploy.sh <go|py> [分支]
+- 怎么用：直接调用 <服务名>-ops 或说“部署”即部署当前分支（含未提交和未跟踪的改动），说“部署 xx 分支”则临时切过去部署该分支最新提交、部署后切回；也可以说“回滚”“看看最近的报错”“调一下 /xxx 接口”。对应命令：.agents/skills/<服务名>-ops/scripts/deploy.sh <go|py> [分支]
 - 建议：将 .agents/skills/<服务名>-ops/ 提交到 git 供团队共用；将 .remote-ops/ 和 dist/ 加入 .gitignore；每位成员在本地 ~/.ssh/config 配置同名别名 <SSH_HOST>
 ```

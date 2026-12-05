@@ -70,3 +70,13 @@ docker cp ro-a:/home/dev/runs . && for r in R1-audit R2-gen R3-deploy R4-crash; 
 ```
 
 各轮的转录（events.jsonl）、提示词、耗时和评分都在 `runs/<agent>/<run>/`。这个目录不进 git。
+
+### 部署脚本回归（不经过 Agent）
+
+`scripts/deploy-check.sh` 直接驱动生成的 `deploy.sh`，在真实 k3s 和容器内 systemd 上验证：默认部署当前工作区（含未提交和未跟踪的改动）、指定分支部署（工作区不干净时拒绝；原地切换并在成功或失败后切回；只在 origin 上的分支；不存在的分支）、防覆盖、回滚、Python 只推送未被忽略的文件，以及 `probe_local.sh` 的 SSH 和非交互 shell 探查。2026-12-05 结果为 31/31。
+
+```bash
+./up.sh
+docker exec ro-b sh -c "sed -i '1i export KUBECONFIG=\$HOME/.kube/config' /home/ops/.bashrc"
+docker cp scripts/deploy-check.sh ro-a:/home/dev/t.sh && docker exec -u dev -w /home/dev ro-a bash t.sh
+```

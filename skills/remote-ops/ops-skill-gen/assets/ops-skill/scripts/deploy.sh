@@ -37,9 +37,8 @@ log() { echo "==> $*"; }
 die() { echo "!! $*" >&2; exit 1; }
 
 # 部署来源：默认是当前分支的工作区，已提交、未提交和未跟踪（未被 .gitignore 忽略）的改动一起部署；
-# go|py 后面跟分支名时，部署该分支的最新提交，在临时 git worktree 里编译打包，不碰当前工作区
+# go|py 后面跟分支名时，原地切到该分支部署它的最新提交，结束后（含失败）切回原分支
 SRC_REF=""; [[ $MODE == go || $MODE == py ]] && SRC_REF=${2:-}
-SRC_DIR=$PWD
 SRC_COMMIT=""
 
 # 本地版本：HEAD 短哈希。编译和打包用的是工作区，有未提交的改动（含会被打包的新文件）时
@@ -53,28 +52,39 @@ local_version() {
   fp=$( { git diff HEAD; while IFS= read -r f; do [[ -n "$f" ]] && cat "$f"; done <<<"$untracked"; } | cksum | cut -d' ' -f1)
   printf '%s-dirty.%06x\n' "$h" "$((fp % 16777216))"
 }
+CUR_BRANCH=$(git symbolic-ref --short -q HEAD 2>/dev/null) || CUR_BRANCH=""
+[[ -n "$SRC_REF" && "$SRC_REF" == "$CUR_BRANCH" ]] && SRC_REF=""   # 指定的就是当前分支：按默认方式部署工作区
 if [[ -n "$SRC_REF" ]]; then
   SRC_COMMIT=$(git rev-parse --verify -q "$SRC_REF^{commit}" || git rev-parse --verify -q "origin/$SRC_REF^{commit}") \
-    || die "找不到分支或提交：${SRC_REF}（本地和 origin/$SRC_REF 都没有；远端新推的分支先执行 git fetch）"
+    || die "找不到分支或提交：${SRC_REF}（本地和 origin/${SRC_REF} 都没有；远端新推的分支先执行 git fetch）"
   VERSION=$(git rev-parse --short "$SRC_COMMIT")
   BRANCH=$SRC_REF
 else
   VERSION=$(local_version)
-  BRANCH=$(git symbolic-ref --short -q HEAD 2>/dev/null) || BRANCH="(detached)"
+  BRANCH=${CUR_BRANCH:-"(detached)"}
 fi
 DEPLOYER="$(git config user.email 2>/dev/null || id -un)/$(hostname)"
 
-# 部署指定分支时，把它检出到临时 worktree，退出时（含失败）自动清理
+# 部署指定分支：原地切过去，只改写两个分支间不同的文件，Go 的增量编译缓存照常命中；退出时（含失败）切回原分支。
+# 工作区必须是干净的，否则未提交的改动会被带进这次部署
 prepare_source() {
   if [[ -z "$SRC_REF" ]]; then
-    if [[ $VERSION == *-dirty* ]]; then log "部署来源：当前分支 ${BRANCH:-?} 的工作区，含未提交的改动，线上版本记为 $VERSION"
-    else log "部署来源：当前分支 ${BRANCH:-?} @ $VERSION"; fi
+    if [[ $VERSION == *-dirty* ]]; then log "部署来源：当前分支 ${BRANCH} 的工作区，含未提交的改动，线上版本记为 ${VERSION}"
+    else log "部署来源：当前分支 ${BRANCH} @ ${VERSION}"; fi
     return 0
   fi
-  SRC_DIR=$(mktemp -d "${TMPDIR:-/tmp}/deploy-src.XXXXXX")
-  trap 'git worktree remove --force "$SRC_DIR" >/dev/null 2>&1 || rm -rf "$SRC_DIR"; git worktree prune 2>/dev/null || true' EXIT
-  git worktree add -q --detach "$SRC_DIR" "$SRC_COMMIT" || die "检出 $SRC_REF 到临时目录失败"
-  log "部署来源：分支 $SRC_REF @ $(git log -1 --format='%h %s' "$SRC_COMMIT" | cut -c1-80)（不含当前工作区的改动）"
+  [[ $(local_version) != *-dirty* ]] || die "工作区有未提交的改动或会被部署的未跟踪文件，切到 ${SRC_REF} 会把它们带进这次部署。
+   先提交或 git stash -u；或者不指定分支，直接部署当前工作区"
+  local back
+  if [[ -n "$CUR_BRANCH" ]]; then back="git switch -q $(printf %q "$CUR_BRANCH")"
+  else back="git switch -q --detach $(git rev-parse HEAD)"; fi
+  if git show-ref -q --verify "refs/heads/$SRC_REF" || git show-ref -q --verify "refs/remotes/origin/$SRC_REF"; then
+    git switch -q "$SRC_REF" || die "切换到分支 ${SRC_REF} 失败"   # 只有 origin 上有时，git 会自动建同名跟踪分支
+  else
+    git switch -q --detach "$SRC_COMMIT" || die "切换到 ${SRC_REF} 失败"
+  fi
+  trap "$back && echo '==> 已切回 ${CUR_BRANCH:-原来的提交}' || echo '!! 切回 ${CUR_BRANCH:-原来的提交} 失败，请手动执行：$back' >&2" EXIT
+  log "部署来源：分支 ${SRC_REF} @ $(git log -1 --format='%h %s' | cut -c1-80)（已临时切换，部署后切回 ${CUR_BRANCH:-原来的提交}）"
 }
 
 # kubectl 在哪执行：KUBE_HOST=<ssh 别名> 表示通过 ssh 在 {{B_NAME}} 上执行；留空则用本机的 kubectl
@@ -175,9 +185,8 @@ deploy_go() {
   prepare_source
   log "编译 Go ($VERSION, linux/$GOARCH)"
   mkdir -p dist
-  local out="$PWD/dist/app"
-  (cd "$SRC_DIR" && CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" \
-    go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$out" "$GO_PKG")
+  CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" \
+    go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o dist/app "$GO_PKG"
   local sum=""; [[ -n "$SUM_CMD" ]] && sum=$("$SUM_CMD" dist/app | cut -d' ' -f1)
   find_pods
   check_overwrite
@@ -204,7 +213,7 @@ deploy_go() {
 # 要推送的 Python 文件（相对 PY_SRC）：git 跟踪的 + 未跟踪但没被 .gitignore 忽略的，与版本号统计的改动范围一致。
 # 被忽略的文件（.env、日志、本地配置等）不会推进容器。不是 git repo 时退回目录下的全部文件
 py_files() {
-  local d="$SRC_DIR/$PY_SRC" f
+  local d="$PY_SRC" f
   if git -C "$d" rev-parse >/dev/null 2>&1; then
     git -C "$d" ls-files -z -co --exclude-standard -- . | while IFS= read -r -d '' f; do
       [[ -f "$d/$f" && $f != *__pycache__/* ]] && printf '%s\n' "$f"   # -c 会列出已删除的跟踪文件，跳过
@@ -217,7 +226,7 @@ py_files() {
 deploy_py() {
   prepare_source
   log "语法检查（用本机的 python3）"
-  PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m compileall -q "$SRC_DIR/$PY_SRC"   # .pyc 不写进 repo
+  PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m compileall -q "$PY_SRC"   # .pyc 不写进 repo
   find_pods
   check_overwrite
   clear_prev
@@ -227,13 +236,13 @@ deploy_py() {
     kx "$pod" sh -c "rm -rf '$REMOTE_SRC.prev'; mkdir -p '$REMOTE_SRC' && cp -a '$REMOTE_SRC' '$REMOTE_SRC.prev'"
     log "[$pod] 同步代码（覆盖写入，不删除容器里多出的文件）"
     if [[ $PY_SYNC == tar ]]; then
-      py_files | tar -C "$SRC_DIR/$PY_SRC" -czf - -T - \
+      py_files | tar -C "$PY_SRC" -czf - -T - \
         | kxi "$pod" tar -C "$REMOTE_SRC" --no-same-owner -xzf -
     else
       # 容器里没有 tar：逐个文件流式写入，文件多时较慢
       local f
       while IFS= read -r f; do
-        kxi "$pod" sh -c "mkdir -p \"\$(dirname '$REMOTE_SRC/$f')\" && cat > '$REMOTE_SRC/$f'" < "$SRC_DIR/$PY_SRC/$f"
+        kxi "$pod" sh -c "mkdir -p \"\$(dirname '$REMOTE_SRC/$f')\" && cat > '$REMOTE_SRC/$f'" < "$PY_SRC/$f"
       done < <(py_files)
     fi
     write_marker "$pod"
