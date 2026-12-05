@@ -9,7 +9,7 @@
 本脚本只写生成的 skill 目录和 --link 指定的符号链接，不修改任何 Agent 指令文件（AGENTS.md、CLAUDE.md 等）。
 
 用法示例:
-  # 从 remote-ops-doctor 写的交接文件生成（不传 --from 时自动找 .remote-ops/target.json）
+  # 从 ops-doctor 写的交接文件生成（不传 --from 时自动找 .remote-ops/target.json）
   python3 render_ops_skill.py --repo .
   # 同时让 Claude Code 能发现它
   python3 render_ops_skill.py --repo . --link .claude/skills
@@ -72,7 +72,7 @@ def load_handoff(repo, from_file):
     if status != "ready":
         blockers = data.get("blockers") or ["（交接文件没有列出原因）"]
         die(f"{path} 的 status 是 {status}，诊断时还有阻塞项：\n   - " + "\n   - ".join(blockers)
-            + "\n   修复后重新跑 remote-ops-doctor，status 变成 ready 后再生成。")
+            + "\n   修复后重新跑 ops-doctor，status 变成 ready 后再生成。")
     return path, data
 
 

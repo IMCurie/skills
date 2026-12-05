@@ -21,6 +21,11 @@
 
 ## remote-ops
 
+### 0.4.0（2026-12-04）
+
+- `remote-ops-doctor` 改名为 `ops-doctor`，和 `ops-skill-gen` 对齐；交接目录 `.remote-ops/` 不变。
+- 已生成的 `<服务名>-ops` skill 里提示的还是旧名，用 `ops-skill-gen --force` 重新生成即可更新。
+
 ### 0.3.1（2026-12-04）
 
 - 两个 skill 的 frontmatter 加上 `compatibility`，写明对开发机和 k3s 节点的要求（Linux、bash、ssh、git、python3、免 sudo 的 kubectl）。

@@ -1,5 +1,5 @@
 ---
-name: remote-ops-doctor
+name: ops-doctor
 description: 只读诊断“在本机（开发机）编译，远程部署到 k3s 节点上 Pod 内的 systemd 服务”这条链路的环境。探查本机的工具链和 shell、当前 repo，并经 SSH 探查 k3s 节点的 kubectl 权限、目标 Pod，以及节点本机上各服务共用的 MySQL 库里属于本服务的表；对照推荐基线输出“就绪 / 阻塞 / 建议 / 风险”清单，同时写出交接文件 .remote-ops/target.json 供 ops-skill-gen 使用。适用于：准备或检查从开发机远程部署、调试 k3s 里服务的环境，做一次环境体检；问本机要装什么、配什么；检查远程节点或 Pod 的情况；要一份配置清单；ops-skill-gen 提示缺少目标信息。
 compatibility: 开发机和 k3s 节点都是 Linux。开发机需要 bash、ssh、git、python3，并能用 SSH 密钥登录节点；不需要在开发机上装 kubectl。
 ---
@@ -20,7 +20,7 @@ compatibility: 开发机和 k3s 节点都是 Linux。开发机需要 bash、ssh�
 
 B 的名字写进交接文件的 `B_NAME`，生成的运维 skill 会用它来称呼 B。
 
-`<skill-dir>` 指本文件所在的目录。不同 Agent 的安装位置不同，例如 `~/.agents/skills/remote-ops-doctor/`，或者插件缓存目录。
+`<skill-dir>` 指本文件所在的目录。不同 Agent 的安装位置不同，例如 `~/.agents/skills/ops-doctor/`，或者插件缓存目录。
 
 ## 原则
 

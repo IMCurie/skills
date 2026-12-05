@@ -28,8 +28,8 @@ SKILLS = os.path.join(ROOT, "skills")
 # 每个 skill 都要能单独安装，所以共用的文件在各 skill 里各放一份。
 # 格式：相对路径 -> [源 skill, 副本 skill...]（按 skill 名）。改文件时改源 skill 里的那份，再跑 --fix。
 SHARED = {
-    "scripts/probe_pod.sh": ["remote-ops-doctor", "ops-skill-gen"],
-    "references/handoff.md": ["remote-ops-doctor", "ops-skill-gen"],
+    "scripts/probe_pod.sh": ["ops-doctor", "ops-skill-gen"],
+    "references/handoff.md": ["ops-doctor", "ops-skill-gen"],
 }
 
 ALLOWED_KEYS = {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}

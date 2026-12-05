@@ -1,6 +1,6 @@
 # 交接文件 `.remote-ops/target.json`
 
-remote-ops-doctor 写，ops-skill-gen 读（`render_ops_skill.py --from`）。两个 skill 各带一份本文件，内容相同。
+ops-doctor 写，ops-skill-gen 读（`render_ops_skill.py --from`）。两个 skill 各带一份本文件，内容相同。
 
 ## 目录
 1. 位置与约定
@@ -11,7 +11,7 @@ remote-ops-doctor 写，ops-skill-gen 读（`render_ops_skill.py --from`）。�
 ## 1. 位置与约定
 
 - 路径：repo 根目录下的 `.remote-ops/target.json`。旧版写在 `.claude/remote-ops/target.json`，渲染脚本仍会读取。
-- 同目录下的 `audit.md` 是同一次诊断的人读版清单，结构见 remote-ops-doctor 的 `assets/report-template.md`。
+- 同目录下的 `audit.md` 是同一次诊断的人读版清单，结构见 ops-doctor 的 `assets/report-template.md`。
 - 只存 SSH 别名，不存 IP、用户名、密钥。每个使用者在自己的 `~/.ssh/config` 里配同名别名。
 - `.remote-ops/` 记录的是某个人某一天的探查结果，建议加进 `.gitignore`。要提交到 git、团队共用的是生成出来的运维 skill（`<服务名>-ops`）。
 - 探查不到的字段不写，不要猜。没用到的语言对应的字段写空字符串。

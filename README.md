@@ -82,7 +82,7 @@ npx skills@latest add IMCurie/skills -a <agent>
 
 开发机编译，部署到 k3s 节点上 Pod 内由 systemd 管理的服务；节点本机有各服务共用的 MySQL。完整说明见 [skills/remote-ops/README.md](skills/remote-ops/README.md)。
 
-- **[remote-ops-doctor](skills/remote-ops/remote-ops-doctor/SKILL.md)**：只读诊断开发机、repo、k3s 节点、目标 Pod 和数据库，给出“就绪 / 阻塞 / 建议 / 风险”清单，写出交接文件 `.remote-ops/target.json`。
+- **[ops-doctor](skills/remote-ops/ops-doctor/SKILL.md)**：只读诊断开发机、repo、k3s 节点、目标 Pod 和数据库，给出“就绪 / 阻塞 / 建议 / 风险”清单，写出交接文件 `.remote-ops/target.json`。
 - **[ops-skill-gen](skills/remote-ops/ops-skill-gen/SKILL.md)**：读交接文件，为 repo 生成项目专用的运维 skill `<服务名>-ops`，包括部署、回滚、看日志、调接口、查本服务的表、导 mock 数据。
 
 第一次用时，在业务 repo 的根目录依次说：

@@ -333,7 +333,7 @@ DB_SNAP_DIR='$HOME/.remote-ops/db-snapshots/{{SERVICE_SLUG}}'   # 快照存在�
 DB_OUT_MAX=20000
 
 need_db() {
-  [[ -n "$DB_NAME" ]] || die "本服务不涉及数据库（生成时没有确定本服务的表）。确实要用时，先跑 remote-ops-doctor 确定本服务的表，再重新生成"
+  [[ -n "$DB_NAME" ]] || die "本服务不涉及数据库（生成时没有确定本服务的表）。确实要用时，先跑 ops-doctor 确定本服务的表，再重新生成"
 }
 # 在 DB_SSH 上执行 mysql；参数逐个转义，stdin 透传（导入 SQL 文件用）
 dbq() { ssh "$DB_SSH" "mysql $(printf '%q ' "$@")"; }
