@@ -167,7 +167,7 @@ Go 项目需将 `/usr/local/go/bin` 与 `$HOME/go/bin` 加入 `PATH`。
 | `container_count > 1` | `kubectl exec` 必须显式指定容器 | 填写 `CONTAINER` 字段 |
 | unit 中 `User=` 非 root | 新写入文件需对该用户可读可执行 | 提醒核对目标路径文件权限 |
 | repo 存在 `*.service` 文件 | 可与容器内 unit 对照 | `ExecStart` 或路径不一致时明确指出 |
-| repo 已有 `deploy.sh` 或已有运维 skill | 与新生成的 skill 功能重叠 | 说明差异；旧版 `deploy-<服务名>` 重新生成时会自动迁移为 `<服务名>-ops` |
+| repo 已有 `deploy.sh` 或已有运维 skill | 与新生成的 skill 功能重叠 | 说明差异，由用户决定是否保留 |
 | `AGENTS.md` / `CLAUDE.md` 含部署说明 | 可能与生成的运维 skill 冲突 | 列入风险由用户决定，本插件不修改这些文件 |
 | 本机非 Linux，如 Darwin / MINGW | 本插件仅适配 Linux，未兼容其他系统工具差异 | 列为建议项，提醒换用 Linux、虚拟机或 WSL2，不阻塞生成 |
 | 无表名线索、`sql_files` 与 `db_drivers` | 本服务不涉及数据库 | `DB_TABLES` 写 `[]`，清单注明"本服务不涉及数据库"，生成物不含数据库命令 |

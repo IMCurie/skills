@@ -10,7 +10,7 @@
 
 ## 1. 位置与约定
 
-- 路径位于 repo 根目录 `.remote-ops/target.json`；渲染脚本同时兼容旧路径 `.claude/remote-ops/target.json`。
+- 路径位于 repo 根目录 `.remote-ops/target.json`。
 - 同目录的 `audit.md` 保存本次诊断清单原文，结构见 ops-doctor 的 `assets/report-template.md`。
 - 文件仅记录 SSH 别名，不保存 IP、用户名和密钥；每位使用者在各自 `~/.ssh/config` 中配置同名别名。
 - `.remote-ops/` 记录单次诊断快照，建议加入 `.gitignore`；需要提交到 git 供团队共用的是生成的 `<服务名>-ops` skill。

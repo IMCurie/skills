@@ -1,6 +1,6 @@
 ---
 name: ops-skill-gen
-description: 为当前 repo 生成或更新 k3s systemd 项目的专用运维 skill（部署、排查、MySQL 表操作）。适用于首次生成运维 skill、目标环境或数据库变更后重新生成，或将旧版 deploy- 前缀 skill 迁移到新版时。
+description: 为当前 repo 生成或更新 k3s systemd 项目的专用运维 skill（部署、排查、MySQL 表操作）。适用于首次生成运维 skill，或目标环境、数据库变更后重新生成。
 compatibility: 开发机和 k3s 节点均为 Linux。开发机需要 bash、ssh、git、python3，Go 项目另需 Go；节点登录用户需免 sudo 执行 kubectl。
 ---
 
@@ -12,7 +12,7 @@ compatibility: 开发机和 k3s 节点均为 Linux。开发机需要 bash、ssh�
 
 ## 1. 读取交接文件，获取目标信息
 
-交接文件默认位于 `.remote-ops/target.json`，同时兼容旧路径 `.claude/remote-ops/target.json`。无交接文件走最小探查，或需要核对字段定义与必填项时，读取 `references/handoff.md`。
+交接文件位于 `.remote-ops/target.json`。无交接文件走最小探查，或需要核对字段定义与必填项时，读取 `references/handoff.md`。
 
 | 情况 | 处理方式 |
 |---|---|
@@ -56,13 +56,13 @@ ssh <SSH_HOST> "bash -s -- <NS> <pod> <SERVICE> [CONTAINER]" < <skill-dir>/scrip
 
 ## 3. 渲染生成
 
-若 `.agents/skills/` 或 `.claude/skills/` 下已存在 `<服务名>-ops` 或旧版 `deploy-<服务名>`，先对比差异并展示给用户，获得同意后再加 `--force` 写入（无生成标记的手写同名目录不会被删除，交由用户决定）：
+若生成目录（默认 `.agents/skills/<服务名>-ops`）已存在，先对比差异并展示给用户，获得同意后再加 `--force` 覆盖：
 
 ```bash
 python3 <skill-dir>/scripts/render_ops_skill.py --repo . [--set K=V ...] --diff
 ```
 
-不存在旧版或用户同意覆盖后执行生成：
+目标不存在或用户同意覆盖后执行生成：
 
 ```bash
 python3 <skill-dir>/scripts/render_ops_skill.py --repo . [--set K=V ...] [--link <DIR> ...] [--force]

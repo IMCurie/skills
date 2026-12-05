@@ -2,7 +2,6 @@
 """把 assets/ops-skill 模板渲染成 repo 里的项目专用运维 skill（部署 + 排查）。
 
 默认生成位置：<repo>/.agents/skills/<服务名>-ops/
-旧版生成的 deploy-<服务名>/ 会在重新生成时迁移（需要 --force，只删除 ops-skill-gen 生成的目录）。
 .agents/skills/ 是 Codex、Cursor 等多种 Coding Agent 共同读取的位置。只从自己专属目录读 skill
 的 Agent（例如 Claude Code 读 .claude/skills/），用 --link 在那个目录下建一个指向它的符号链接。
 
@@ -35,10 +34,8 @@ from typing import NoReturn
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE_DIR = os.path.join(HERE, "..", "assets", "ops-skill")
-# 生成标记：SKILL.md 里有这句话的目录才算本脚本生成的（0.2.0 及以前生成器叫 ops-skill-gen）
-GEN_MARKERS = ("ops-skill-gen 于", "deploy-skill-gen 于")
 
-HANDOFF_PATHS = [".remote-ops/target.json", ".claude/remote-ops/target.json"]  # 新位置优先，旧位置兼容
+HANDOFF_PATH = ".remote-ops/target.json"
 REQUIRED = ["SSH_HOST", "NS", "SELECTOR", "SERVICE", "LANG", "GOARCH", "B_ARCH", "K3S_VERSION", "PERSISTENT"]
 LANG_REQUIRED = {"go": ["REMOTE_BIN", "GO_PKG"], "py": ["REMOTE_SRC", "PY_SRC"]}
 PLACEHOLDER = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
@@ -59,16 +56,17 @@ def load_handoff(repo, from_file):
     if from_file:
         path = from_file
     else:
-        path = next((os.path.join(repo, p) for p in HANDOFF_PATHS if os.path.isfile(os.path.join(repo, p))), None)
-        if not path:
+        path = os.path.join(repo, HANDOFF_PATH)
+        if not os.path.isfile(path):
             return None, {}
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError) as e:
         die(f"读取 {path} 失败：{e}")
-    # schema 1（旧版）没有 status 字段，按 ready 处理
-    status = data.get("status", "ready")
+    status = data.get("status")
+    if status is None:
+        die(f"{path} 缺少 status 字段，可能是手写或过时的交接文件。重新跑 ops-doctor 生成交接文件后再试。")
     if status != "ready":
         blockers = data.get("blockers") or ["（交接文件没有列出原因）"]
         die(f"{path} 的 status 是 {status}，诊断时还有阻塞项：\n   - " + "\n   - ".join(blockers)
@@ -102,7 +100,6 @@ def build_values(handoff, pairs):
     slug = re.sub(r"[^a-z0-9]+", "-", slug).strip("-")
     v.setdefault("SERVICE_SLUG", slug)
     v["SKILL_NAME"] = f"{v['SERVICE_SLUG']}-ops"
-    v["OLD_SKILL_NAME"] = f"deploy-{v['SERVICE_SLUG']}"  # 0.2.0 及以前的名字
     if not v["SERVICE_SLUG"] or len(v["SKILL_NAME"]) > MAX_NAME:
         die(f"skill 名 {v['SKILL_NAME']!r} 不合规（需要 1-{MAX_NAME} 个字符），用 --set SERVICE_SLUG=短名 指定")
     v["KUBE_HOST"] = v["SSH_HOST"]
@@ -187,16 +184,6 @@ def render(text, v, where):
     return PLACEHOLDER.sub(lambda m: v[m.group(1)], text)
 
 
-def is_generated(path):
-    """目录里的 SKILL.md 带生成标记（GEN_MARKERS），才算本脚本生成的。"""
-    try:
-        with open(os.path.join(path, "SKILL.md"), encoding="utf-8") as f:
-            text = f.read()
-        return any(m in text for m in GEN_MARKERS)
-    except OSError:
-        return False
-
-
 def write_tree(root, outputs):
     for rel, content in outputs:
         out = os.path.join(root, rel)
@@ -218,7 +205,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--repo", default=".")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
-    ap.add_argument("--from", dest="from_file", help="交接文件路径；默认依次找 " + "、".join(HANDOFF_PATHS))
+    ap.add_argument("--from", dest="from_file", help=f"交接文件路径；默认读 {HANDOFF_PATH}")
     ap.add_argument("--skills-dir", default=".agents/skills", help="生成到哪个 skills 目录（相对 repo），默认 .agents/skills")
     ap.add_argument("--link", action="append", default=[], metavar="DIR",
                     help="在这个 skills 目录下建符号链接指向生成的 skill，可重复，例如 .claude/skills")
@@ -249,46 +236,24 @@ def main():
             with open(src, encoding="utf-8") as f:
                 outputs.append((rel, render(f.read(), v, rel)))
 
-    # 旧版：名字是 deploy-<服务名>，可能是 .agents/skills/ 或 .claude/skills/ 下的真实目录或符号链接
-    legacy_all = []
-    for d in dict.fromkeys([args.skills_dir, ".claude/skills", *args.link]):
-        lp = os.path.join(repo, d, v["OLD_SKILL_NAME"])
-        if os.path.lexists(lp):
-            legacy_all.append(lp)
-    # 指向生成目录的链接、悬空链接、带生成标记的目录算旧版；用户手写的同名 skill 不动
-    legacy_ours = [lp for lp in legacy_all if is_generated(lp) or (os.path.islink(lp) and not os.path.exists(lp))]
-    legacy_foreign = [lp for lp in legacy_all if lp not in legacy_ours]
-    legacy_dir = next((lp for lp in legacy_ours if os.path.isdir(lp)), None)
-
     if args.diff:
-        base = dest if os.path.exists(dest) else legacy_dir
-        if not base:
+        if not os.path.exists(dest):
             print(f"{skill_rel} 还不存在，直接生成即可")
             return
         with tempfile.TemporaryDirectory() as tmp:
             write_tree(tmp, outputs)
-            r = subprocess.run(["diff", "-ru", "-I", "-skill-gen 于", base, tmp], capture_output=True, text=True)
-            print(f"对比对象：{os.path.relpath(base, repo)}")
+            r = subprocess.run(["diff", "-ru", "-I", "ops-skill-gen 于", dest, tmp], capture_output=True, text=True)
+            print(f"对比对象：{skill_rel}")
             print(r.stdout.replace(tmp, "<新生成>").replace(repo + os.sep, "") or "与已有版本没有差异（生成日期除外）")
         return
 
     # 先检查所有冲突，全部通过再动文件
     if os.path.exists(dest) and not args.force:
         die(f"{skill_rel} 已存在。先用 --diff 看差异，经用户同意后再加 --force 覆盖")
-    if legacy_ours and not args.force:
-        die("旧版生成的 skill 还在：" + "、".join(os.path.relpath(lp, repo) for lp in legacy_ours)
-            + f"。新版改名为 {v['SKILL_NAME']}（部署和排查合在一起）。先用 --diff 看差异，"
-            "经用户同意后加 --force：会删除这些旧版目录和链接，避免两个 skill 同时被触发")
     for lp in links:
         if link_state(lp, dest) == "other" and not args.force:
             die(f"{os.path.relpath(lp, repo)} 已有其他内容。先用 --diff 看差异，经用户同意后加 --force，会把它换成符号链接")
 
-    for lp in sorted(legacy_ours, key=os.path.islink, reverse=True):  # 先删链接，再删目录
-        if os.path.islink(lp):
-            os.remove(lp)
-        elif os.path.isdir(lp):
-            shutil.rmtree(lp)
-        print(f"==> 已删除旧版 {os.path.relpath(lp, repo)}")
     if os.path.exists(dest):
         shutil.rmtree(dest)
     write_tree(dest, outputs)
@@ -322,9 +287,6 @@ def main():
         print(f"==> 容器里没有 sha256sum，上传校验改用：{v['SUM_CMD'] or '（跳过校验）'}")
     if v["LANG"] == "py" and v["PY_SYNC"] == "cat":
         print("==> 容器里没有 tar，Python 代码改为逐个文件写入（较慢）")
-    for lp in legacy_foreign:
-        print(f"==> 注意：{os.path.relpath(lp, repo)} 不是 ops-skill-gen 生成的，没有动它。"
-              f"它和 {v['SKILL_NAME']} 都管部署，Agent 可能选错，请用户决定是否保留")
     if v["DB_NAME"]:
         print(f"==> 数据库：{v['DB_NAME']}，本服务的表：{v['DB_TABLES']}")
         for k in ("DB_SEED", "DB_MOCK_DIR"):
