@@ -21,6 +21,12 @@
 
 ## remote-ops
 
+### 0.4.1（2026-12-05）
+
+- 润色 `ops-doctor`、`ops-skill-gen` 及其参考文档、生成模板的表述，去除大量括号插话、冗余文件索引与 `A`/`B` 内部代称。
+- 收紧 `ops-skill-gen` 的 frontmatter `description` 边界，避免与生成的 `<服务名>-ops` 抢触发。
+- `ops-doctor` 诊断清单与规则正文去掉 `✅ / ⛔ / ⚠️ / ❔` emoji，统一改为纯中文状态标签 `[就绪]`、`[阻塞]`、`[建议]`、`[未探查]`。
+
 ### 0.4.0（2026-12-04）
 
 - `remote-ops-doctor` 改名为 `ops-doctor`，和 `ops-skill-gen` 对齐；交接目录 `.remote-ops/` 不变。
@@ -51,6 +57,12 @@
 - 初始版本。
 
 ## go
+
+### 4.1.0（2026-12-05）
+
+- 将 A–I 常规 Go 测试规范下沉到 `references/checklist.md` 做渐进式披露，`SKILL.md` 聚焦流程、测试规避检查与输出格式。
+- 新增无需测试的边界规范：不催补纯声明文件（如 `types.go`、`models.go`、`doc.go`）、工具生成代码和薄 `main.go` 入口的单测，并指出凑覆盖率的空洞测试。
+- 精炼 frontmatter `description` 与正文表述，统一锚定词为“测试规避”，去掉大量括号与说教句式。
 
 ### 4.0.0（2026-12-04）
 

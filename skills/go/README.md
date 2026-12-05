@@ -4,7 +4,7 @@ Go 项目日常开发用的 skill。安装方式见[仓库 README](../../README.
 
 ## go-test-review
 
-review Go 的测试代码和 AI 改过的 Go 代码。最重要的任务是发现“为了让测试通过而改代码”：改期望值迁就实现、削弱断言、跳过 / 删除 / 改名测试、在业务代码里针对测试输入写特殊逻辑、放松 CI 或覆盖率配置。其余检查依据 Go 官方的 Code Review Comments、Test Comments、TableDrivenTests 和 Google Go Style Guide。
+审查 Go 测试代码和 AI 改过的 Go 代码。优先拦截“测试规避”行为：改期望值迁就实现、削弱断言、跳过 / 删除 / 改名测试、在业务代码里针对测试输入写特判、放松 CI 或覆盖率配置。其余质量检查依据 Go 官方 Code Review Comments、Test Comments、TableDrivenTests 和 Google Go Style Guide，并区分无需单测的边界（如纯声明的 `types.go`、工具生成代码、薄 `main.go` 入口）。
 
 适合在这些时候用：
 

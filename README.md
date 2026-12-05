@@ -87,7 +87,7 @@ npx skills@latest add IMCurie/skills -a <agent>
 
 第一次用时，在业务 repo 的根目录依次说：
 
-1. “检查一下从这台机器部署到 k3s 节点的环境，ssh 别名 b。”按清单修好 ⛔ 阻塞项，再检查一次。
+1. “检查一下从这台机器部署到 k3s 节点的环境，ssh 别名 b。”按清单修好 `[阻塞]` 项，再检查一次。
 2. “为这个 repo 生成运维 skill。”
 3. 之后直接说“部署一下”“看看最近的报错”“查一下 xx 表”。
 
@@ -95,7 +95,7 @@ npx skills@latest add IMCurie/skills -a <agent>
 
 完整说明见 [skills/go/README.md](skills/go/README.md)。
 
-- **[go-test-review](skills/go/go-test-review/SKILL.md)**：review Go 测试代码和 AI 改过的 Go 代码，最先检查有没有“为了让测试通过而改代码”（改期望值、削弱断言、跳过或删除测试、业务代码里针对测试特判、放松 CI 配置），再按 Go 官方测试规范逐项检查。只报告，不改代码。
+- **[go-test-review](skills/go/go-test-review/SKILL.md)**：审查 Go 测试代码和 AI 改过的 Go 代码，优先拦截改期望值、削弱断言、跳过或删改测试、业务代码特判测试、放松 CI 或覆盖率配置等测试规避行为，再按 Go 官方测试规范与无需测试边界逐项检查。只报告，不改代码。
 
 ## 维护
 
