@@ -21,6 +21,18 @@
 
 ## remote-ops
 
+### 0.6.0（2026-12-05）
+
+- 本机工具基线按提效重排为三档（`ops-doctor/references/recommended.md` 第 2 节）：
+  - 必需：ssh、bash、git、python3；Go 项目另需 go 和 sha256sum（容器只有 md5sum 时为 md5sum），Python 项目另需 tar。缺任何一项都记为阻塞，交接文件 `status` 写 `blocked`；`ops-skill-gen` 生成前也会复查。
+  - 提效建议：golangci-lint、ruff、uv、rg。SSH 连接复用（`ControlMaster`）是收益最大的一项，未配置时排在建议项首位。
+  - 不推荐：kubectl、jq、curl、docker、rsync、dlv 等。
+- 生成的 Go `CHECK_CMD` 默认在 `go vet` 之后运行 golangci-lint，本机没装则跳过。repo 没有 `.golangci` 配置时只报相对 HEAD 新增的问题。已生成的 skill 需重新生成才能用上。
+- `probe_local.sh`：
+  - 列出 `~/.ssh/config` 的全部别名（最多 50 个，附总数），只对用户指定的节点执行 `ssh -G`。新增 `--ssh-only <SSH_HOST>`，并会标出 config 中没有的别名。
+  - 按登录 shell 模拟非交互环境：zsh 用 `zsh -c`，bash 用 `bash -lc`；此前只检查 zsh。
+  - 工具列表随基线调整，新增 `golangci_config` 检测，`kubectl version --client` 不再依赖 `timeout`。
+
 ### 0.5.1（2026-12-05）
 
 - k3s 节点（B）的 SSH 地址改为只能由用户指定：`ops-doctor` 和 `ops-skill-gen` 不再从 `~/.ssh/config` 推断，因为分不清其中哪台是节点。用户未指明时，有提问工具（如 Claude Code 的 `AskUserQuestion`）就用工具问，把 config 中的别名列为选项；没有就在回复中提问并结束本轮，得到回答前不继续。
