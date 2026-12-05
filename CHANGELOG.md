@@ -21,6 +21,13 @@
 
 ## remote-ops
 
+### 0.5.0（2026-12-05）
+
+- 不再兼容旧版：`ops-skill-gen` 不再迁移 0.2.0 及以前生成的 `deploy-<服务名>` skill，也不再读取旧交接路径 `.claude/remote-ops/target.json`；交接文件只认 `.remote-ops/target.json`。仍留有旧版 `deploy-<服务名>` 的 repo，需手动删除，避免和 `<服务名>-ops` 同时被触发。
+- 交接文件缺少 `status` 字段时不再按 `ready` 处理，改为报错并提示重新运行 `ops-doctor`。
+- `ops-doctor` 的本机探查只识别 `*-ops` skill 和 `.remote-ops/target.json`。
+- `ops-skill-gen/SKILL.md` 修正第 3 步：`--diff` 对比的是生成目录（默认 `.agents/skills/<服务名>-ops`），不涉及 `--link` 位置。
+
 ### 0.4.2（2026-12-05）
 
 - 精简 `ops-skill-gen/SKILL.md`：压缩 frontmatter `description` 常驻长度并补齐数据库变更触发分支，移除冗余的生成物结构说明、否定提示与进度清单，锐化 `references/handoff.md` 读取条件，合并第 3 步旧版迁移与第 4 步只读自检护栏。
