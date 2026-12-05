@@ -74,7 +74,7 @@ def load_handoff(repo, from_file):
     return path, data
 
 
-def build_values(handoff, pairs):
+def build_values(handoff, pairs, repo):
     # 只取大写键（模板变量），audited_at、status 等元信息忽略
     v = {k: "" if val is None else " ".join(map(str, val)) if isinstance(val, list) else str(val)
          for k, val in handoff.items() if k.isupper()}
@@ -123,7 +123,13 @@ def build_values(handoff, pairs):
     if lang == "go":
         v["TARGET_PATH"] = v["REMOTE_BIN"]
         v["TARGET_DESC"] = f"Go 二进制 `{v['REMOTE_BIN']}`，本机编译 `{v['GO_PKG']}`，GOARCH={v['GOARCH']}"
-        v.setdefault("CHECK_CMD", "go vet ./... && go test ./...")
+        # 本机装了 golangci-lint 才跑，没装时跳过并提示，生成的 skill 给全团队用，不能要求人人都装。
+        # repo 没有 .golangci 配置时只报本次改动（相对 HEAD）引入的问题，免得老代码的存量告警挡住每次部署
+        has_cfg = any(os.path.exists(os.path.join(repo, f".golangci.{ext}")) for ext in ("yml", "yaml", "toml", "json"))
+        lint = "golangci-lint run ./..." if has_cfg else "golangci-lint run --new-from-rev=HEAD ./..."
+        v.setdefault("CHECK_CMD", f"go vet ./... && "
+                                  f"if command -v golangci-lint >/dev/null; then {lint}; else echo '未安装 golangci-lint，跳过'; fi && "
+                                  f"go test ./...")
     else:
         v["TARGET_PATH"] = v["REMOTE_SRC"]
         v["TARGET_DESC"] = f"Python 源码目录 `{v['REMOTE_SRC']}`，来自本地 `{v['PY_SRC']}`"
@@ -217,7 +223,7 @@ def main():
     handoff_path, handoff = load_handoff(repo, args.from_file)
     if handoff_path:
         print(f"==> 交接文件：{os.path.relpath(handoff_path, repo)}（诊断于 {handoff.get('audited_at', '未知')}）")
-    v = build_values(handoff, args.set)
+    v = build_values(handoff, args.set, repo)
     skill_rel = os.path.join(args.skills_dir, v["SKILL_NAME"])
     v["SKILL_DIR"] = skill_rel
     dest = os.path.join(repo, skill_rel)

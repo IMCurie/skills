@@ -72,7 +72,7 @@ python3 <skill-dir>/scripts/render_ops_skill.py --repo . [--set K=V ...] [--link
 关键选项与交付注意事项：
 
 - **`--link`**：供读取专属目录的 Agent 发现该 skill。当前 Agent 是 Claude Code，或 repo 已有 `.claude/skills/` 时，附加 `--link .claude/skills`；用户要求适配其他 Agent 时按需添加如 `--link .gemini/skills`。
-- **`CHECK_CMD`**：仅在 repo 有自定义检查入口（如 Makefile 的 test/lint 目标）时用 `--set CHECK_CMD="make test"` 替换；否则保留默认值（Python 默认值已用 `PYTHONPYCACHEPREFIX` 隔离 `.pyc` 并在缺 `ruff` 时自动跳过），不必手动覆盖。
+- **`CHECK_CMD`**：仅在 repo 有自定义检查入口（如 Makefile 的 test/lint 目标）时用 `--set CHECK_CMD="make test"` 替换；否则保留默认值，不必手动覆盖：Go 默认 `go vet` + `golangci-lint` + `go test`，repo 无 `.golangci` 配置时 lint 只报相对 HEAD 新增的问题；Python 默认 `compileall` + `ruff`，`.pyc` 用 `PYTHONPYCACHEPREFIX` 隔离。两者在使用者本机缺 lint 工具时都自动跳过。
 - **工具降级提示**：脚本输出缺少 `sha256sum` 或 `tar` 的降级说明时，交付时如实转告用户。
 
 **完成标准**：渲染脚本正常退出，`.agents/skills/<服务名>-ops/` 已生成且无报错。
