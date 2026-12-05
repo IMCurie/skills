@@ -16,7 +16,7 @@
 
 - **本机编译，远程执行 kubectl**：通过 `ssh <SSH_HOST> kubectl ...` 在 k3s 节点执行，本机无需安装 kubectl、无需 kubeconfig，也不必对本机开放节点的 6443 端口。
 - **产物推送**：
-  - Go：通过 `kubectl exec -i <pod> -- sh -c 'cat > 路径.new'` 将二进制流式写入容器，校验 sha256 后用 `mv` 原子替换。直接覆盖运行中的二进制会触发 `Text file busy`，`mv` 替换文件名可避免该报错。
+  - Go：通过 `kubectl exec -i <pod> -- sh -c 'cat > 路径.new'` 将二进制流式写入容器，校验字节数后用 `mv` 原子替换。直接覆盖运行中的二进制会触发 `Text file busy`，`mv` 替换文件名可避免该报错。
   - Python：将代码打包为 tar 经管道解压至容器，解压前备份旧目录。
 - **服务重启**：在容器内执行 `systemctl restart <服务名>`。该操作仅重启服务进程而不重建容器，写入容器可写层的文件不会丢失。
 - **日志查看**：在容器内执行 `journalctl -u <服务名>`。服务输出进入容器内 journald，而 `kubectl logs` 只能看到 systemd 自身输出。
@@ -37,7 +37,6 @@
 | git | 全部 | commit hash 作为版本号 |
 | python3 | 全部 | 运行 ops-skill-gen 的生成脚本；Python repo 还用于本地语法检查，小版本尽量与容器一致 |
 | go | Go repo | 本机交叉编译；版本不低于 `go.mod` 的 `go` 指令，有 `toolchain` 指令时以其为准 |
-| sha256sum | Go repo，容器有 sha256sum 时 | 上传前在本机计算校验值；容器只有 md5sum 时改为本机需要 md5sum。两者均属 coreutils，通常已预装 |
 | tar | Python repo | 打包源码流式推入容器 |
 
 ### 2.2 提效：缺失记为 `[建议]`
@@ -49,7 +48,7 @@
 | uv | Python repo | 快速安装与容器同小版本的 Python 并建 `.venv` |
 | rg（ripgrep） | 全部 | Agent 频繁搜索代码，rg 比 grep 快且默认忽略 `.gitignore` 中的文件；Claude Code 自带，其他 Agent 依赖系统安装 |
 
-收益最大的提效项不是工具，而是 SSH 连接复用（第 3.1 节的 `ControlMaster`）：一次部署要发起十余次 ssh，复用后省去每次握手。本机未配置时，在清单中排在建议项首位。
+`deploy.sh` 自带 SSH 连接复用。`~/.ssh/config` 里再配 `ControlMaster`（第 3.1 节），Agent 手写的 ssh 也能复用连接。
 
 ### 2.3 无需推荐
 
@@ -92,7 +91,7 @@ Host b
 关键选项说明：
 
 - `BatchMode yes`：需要交互输入时直接报错退出，避免弹出提示卡死 Agent。
-- `ControlMaster` 与 `ControlPersist`：复用 SSH 连接，消除频繁执行远程 kubectl 的重复握手开销，是本机最重要的提效配置。
+- `ControlMaster` 与 `ControlPersist`：复用 SSH 连接，省去重复握手。`deploy.sh` 已自带，配在这里让手写的 ssh 也受益。
 
 用 `ssh -G <别名>` 核对生效配置，探查脚本的 `host[<SSH_HOST>]` 行即来自该命令；行尾注明"~/.ssh/config 中没有这个 Host"时，说明尚未为节点配置别名。
 
@@ -173,18 +172,16 @@ Go 项目需将 `/usr/local/go/bin` 与 `$HOME/go/bin` 加入 `PATH`。
 
 | 探查情况 | 影响 | 推荐处理 |
 |---|---|---|
-| 本机已有 kubectl、`local_kubeconfig: exists` 且可连节点 | 本机可直接执行 kubectl | 两种方式均可行；默认仍推荐远程执行以减少配置，并告知可用 `KUBE_HOST= ./deploy.sh ...` 切回本地 kubectl |
 | Pod 的 `pid1` 不是 systemd | systemctl 方案失效；服务即 PID 1，重启会重建容器并丢失可写层改动 | 在清单开头明确说明并列为阻塞项；替代方案为代码挂载 hostPath / PVC 卷配合 `kubectl rollout restart`，或重建镜像 |
 | 部署路径挂载在 hostPath / PVC 卷 | 替换产物在 Pod 重建后依然保留 | 标注"持久"，也可直接写节点宿主机对应目录 |
 | 部署路径挂载在 `/` overlay | 改动位于容器可写层，Pod 重建后丢失 | 标注"临时"，提示 Pod 重建后重跑 `deploy.sh`，代码稳定后打入镜像 |
-| 容器缺少 `tar` | Python 目录同步失败 | 改用 `cat` 逐个文件流式写入，或更换含 tar 的基础镜像 |
-| 容器缺少 `sha256sum` | Go 上传校验失败 | 自动退回 `md5sum`，或跳过校验 |
+| 容器缺少 `tar` | Python 代码无法用 tar 解包 | `HAS_TAR` 写 `no`，生成的 `deploy.sh` 自动改用容器内 python3 解包 |
 | 容器缺少 `sh` | 所有 `kubectl exec ... sh -c` 不可用 | 极少见，提示需调整部署方案 |
 | 节点或容器架构为 `aarch64` | Go 默认交叉编译产物为 `amd64` | 设置 `GOARCH=arm64` |
 | `cgo_files > 0` 或存在 `cgo_deps` | 无法以 `CGO_ENABLED=0` 静态编译 | 列为风险，提示在与容器 `libc` 一致的环境编译 |
 | 本机 python3 小版本与容器 `python3_version` 不一致 | 本地语法检查结果不完全可信 | 建议在本机用同版本 Python 建 `.venv` |
 | `go.mod` 要求版本高于本机 go | 编译失败或触发自动下载工具链 | 建议升级本机 Go |
-| `replicas > 1` 或 `SELECTOR` 命中多个 Pod | 需同步替换全部副本 | `deploy.sh` 会逐个处理，在清单中提醒 |
+| `replicas > 1` 或 `SELECTOR` 命中多个 Pod | 需同步替换全部副本 | `deploy.sh` 并行处理全部副本，在清单中提醒 |
 | `container_count > 1` | `kubectl exec` 必须显式指定容器 | 填写 `CONTAINER` 字段 |
 | unit 中 `User=` 非 root | 新写入文件需对该用户可读可执行 | 提醒核对目标路径文件权限 |
 | repo 存在 `*.service` 文件 | 可与容器内 unit 对照 | `ExecStart` 或路径不一致时明确指出 |

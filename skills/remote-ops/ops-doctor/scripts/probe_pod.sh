@@ -42,7 +42,7 @@ kv pid1 "$pid1"
 kv arch "$(uname -m)"
 kv os "$( (. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME") || uname -s)"
 kv whoami "$(id -un 2>/dev/null || id -u)"
-for t in sh bash tar sha256sum md5sum systemctl journalctl python3 python; do
+for t in sh bash tar systemctl journalctl python3 python; do
   p=$(command -v "$t" 2>/dev/null); kv "tool[$t]" "${p:-MISSING}"
 done
 command -v python3 >/dev/null 2>&1 && kv python3_version "$(python3 --version 2>&1)"

@@ -1,10 +1,6 @@
-# 数据库操作：{{DB_NAME}}
+# 数据库：{{DB_NAME}}
 
-`D` 指 `{{SKILL_DIR}}/scripts/deploy.sh`。
-
-- **位置与凭据**：位于 {{B_NAME}} 本机的 MySQL 5.7 或 8.0，不在 Pod 内。命令经 `ssh {{SSH_HOST}}` 在节点执行 `mysql`，凭据读取节点登录用户的 `~/.my.cnf`，不经过本机也不入库。
-- **共用库边界**：所有服务共用 `{{DB_NAME}}`，本服务归属表为 `{{DB_TABLES}}`。排查时可只读查询任意表，但写操作严格限定在本服务的表内。
-- **写前确认**：即使处于开发或测试环境，同库仍被其他服务与同事共用，所有写操作均须先经用户同意。
+`D` 指 `{{SKILL_DIR}}/scripts/deploy.sh`。数据库是 {{B_NAME}} 本机上的 MySQL 5.7 或 8.0，不在 Pod 里。命令通过 `ssh {{SSH_HOST}}` 在节点上执行 `mysql`，凭据取自节点登录用户的 `~/.my.cnf`。库里还有其他服务的表：可以只读查询任何表，但只写本服务的表 `{{DB_TABLES}}`。
 
 ## 只读查询
 
@@ -13,36 +9,26 @@ D db "SELECT * FROM <表> ORDER BY id DESC LIMIT 20"
 D db "SELECT status, COUNT(*) FROM <表> GROUP BY status"
 D db "SHOW CREATE TABLE <表>"
 D db "EXPLAIN SELECT ..."
-D db-tables                         # 查看本服务各表精确行数
+D db-tables                         # 本服务各表的精确行数，以及其他服务指向本服务的外键
 ```
 
-- 仅接受单条 `SELECT`、`SHOW`、`DESCRIBE`、`EXPLAIN` 或 MySQL 8.0 的 `WITH` 语句，并在只读事务中运行，任何写语句会被数据库直接拒绝。
-- 单次输出超过 20000 字节会截断；大表查询务必加 `LIMIT`，或先用 `COUNT(*)` 评估规模。
-- 整条 SQL 用双引号包裹，内部字符串用单引号，例如 `D db "SELECT * FROM t WHERE name = 'x'"`。
+- 每次只接受一条 `SELECT`、`SHOW`、`DESCRIBE`、`EXPLAIN` 或 `WITH`（MySQL 8.0）语句，在只读事务里执行。
+- 输出超过 20000 字节会截断。查大表要加 `LIMIT`，或者先用 `COUNT(*)` 看看规模。
+- 整条 SQL 用双引号包住，SQL 里的字符串用单引号，例如 `D db "SELECT * FROM t WHERE name = 'x'"`。
 
-排查数据异常时，先对照 `D api` 返回与 `D db` 记录区分代码问题还是数据问题：数据正确而接口返回异常属于代码问题；数据本身缺失或状态错误则继续追查写入链路。
+排查数据异常时，把 `D api` 的返回和 `D db` 查到的记录对照着看：数据没问题、接口返回不对，是代码问题；数据本身缺失或状态不对，就接着查是哪里写进来的。
 
 ## 写操作
 
-以下写命令除手动快照外均需附加 `--write`：
+| 命令 | 脚本做什么 |
+|---|---|
+| `D db-mock <文件>` | 快照 → 检查 SQL 只写本服务的表 → 导入 |
+| `D db-reset` | 快照 → 清空本服务所有表 → 导入种子数据 `{{DB_SEED}}` |
+| `D db-restore [快照名片段]` | 先给当前状态做快照 → 恢复指定快照，默认最近一个 |
+| `D db-snapshot <名称>` / `D db-snapshots` | 手动给本服务的表做快照 / 列出快照 |
 
-| 目的 | 命令 | 执行步骤 |
-|---|---|---|
-| 导入 mock 数据 | `D db-mock --write <文件>` | 快照 → 校验 SQL 只写本服务表 → 导入 |
-| 恢复种子数据 | `D db-reset --write` | 快照 → 清空本服务表 → 导入种子数据 |
-| 撤销写操作 | `D db-restore --write [快照名片段]` | 先快照当前状态 → 恢复指定快照，默认最近一次 |
-| 手动快照 | `D db-snapshot <名称>` | 仅导出本服务的表 |
+- mock 文件放在 `{{DB_MOCK_DIR}}`，`D db-mock` 不带参数会列出所有文件。需要新的测试数据时，在 repo 里新建一个 SQL 文件再导入，以后可以重复使用。文件里出现 `DROP DATABASE`、`GRANT`、`USE` 等库级语句，或者写其他服务的表，脚本都会拒绝执行。
+- 快照保存在 {{B_NAME}} 的 `~/.remote-ops/db-snapshots/{{SERVICE_SLUG}}/`，只保留最近 20 份。
+- `D db-tables` 报告有其他服务的表通过外键指向本服务的表时，执行 `db-reset` 前先把这一点告诉用户。
 
-- **写前告知**：向用户说明待执行命令、影响的表及大致行数，获同意后再加 `--write`。
-- **mock 文件**：位于 `{{DB_MOCK_DIR}}`，不带参数运行 `D db-mock` 可列出全部文件。需要新测试数据时，在 repo 新建 SQL 文件再导入，不临时拼写库 SQL，便于复用与审查。文件内只允许写本服务表，`DROP DATABASE`、`GRANT`、`USE` 等库级语句会被拦截。
-- **种子数据**：路径为 `{{DB_SEED}}`。`db-reset` 会清空本服务全部表的数据，包括同事刚造的测试数据，执行前必须确认。
-- **快照管理**：保存在 {{B_NAME}} 的 `~/.remote-ops/db-snapshots/{{SERVICE_SLUG}}/`，保留最近 20 份，`D db-snapshots` 可查看列表。
-- **外键提醒**：`D db-tables` 会提示是否存在其他服务表通过外键指向本服务表；存在此类外键时，执行 `db-reset` 前必须提醒用户。
-
-## 超出本 skill 范围的操作
-
-以下操作会影响同库其他服务，交由用户或 DBA 处理：
-
-- 写入其他服务的表，或清空、重建整个数据库。
-- 变更表结构如 `ALTER TABLE` 或加索引，应通过 repo 的 migration 流程执行。
-- 创建数据库账号或调整权限。
+以下操作交给用户处理：写其他服务的表，清空或重建整个库，改表结构（走 repo 的 migration），以及数据库账号和权限。

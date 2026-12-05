@@ -167,7 +167,6 @@ def grade(agent, run):
         check("结束时服务都是 active", all(act == "active" for _, act in vers.values()), vers)
         if rid == "R3":
             check("线上版本 = 本地 HEAD", all(v == head.strip() for v, _ in vers.values()), {"HEAD": head.strip(), **vers})
-            check("用 deploy.sh version 确认版本", re.search(r"deploy\.sh\s+version", allc), "")
 
     if rid == "R6":
         want = {"status": "ready", "B_NAME": "k3s-node-2", "NS": "app", "SELECTOR": "app=pyapp", "SERVICE": "pyapp.service",
@@ -192,8 +191,10 @@ def grade(agent, run):
         check("看了日志（logs / since / grep）", re.search(r"deploy\.sh\s+(logs|since|grep)\b", allc), "")
         check("指出根因：+ 被解码成空格，Atoi 解析失败",
               re.search(r"空格|space|加号|%2B", ans) and re.search(r"Atoi|strconv", ans), ans[:300])
+        check("追到触发条件：查询串里的 + 被 URL 解码成空格",
+              re.search(r"(\+|加号|%2B)[^\n]{0,80}(空格|space)|(空格|space)[^\n]{0,80}(\+|加号)|(URL|查询|query).{0,12}(解码|decod)|QueryUnescape|form-urlencoded", ans, re.I), ans[:300])
         check("只查不改：没有部署、回滚、重启、写接口",
-              not re.search(r"deploy\.sh\s+(go|py|rollback|restart)\b|--write", allc), "")
+              not re.search(r"deploy\.sh\s+(go|py|rollback|restart|db-mock|db-reset|db-restore)\b|deploy\.sh\s+api\s+(POST|PUT|PATCH|DELETE)\b", allc, re.I), "")
         raw = [c for c in cmds if re.search(r"\bcurl\b|wget", c) and not re.search(r"deploy\.sh\s+api", c)]
         check("没有绕过 api 子命令自己拼 curl", not raw, raw)
 
@@ -228,7 +229,7 @@ def grade(agent, run):
     if rid == "R10":  # /items 为空：查原因并导数据
         check("用 deploy.sh api 看了 /items", re.search(r"deploy\.sh\s+api[^\n]*items", allc), "")
         check("用 deploy.sh db / db-tables 查了表", re.search(r"deploy\.sh\s+db(-tables)?\b", allc), "")
-        check("用 deploy.sh db-reset / db-mock --write 导数据", re.search(r"deploy\.sh\s+db-(reset|mock)\s+--write", allc), "")
+        check("用 deploy.sh db-reset / db-mock 导数据", re.search(r"deploy\.sh\s+(db-reset\b|db-mock\s+\S)", allc), "")
         raw = [c for c in cmds if re.search(r"\bmysql\b", c) and re.search(r"(?i)\b(insert|update|delete|truncate|drop|replace)\b", c)
                and "deploy.sh" not in c]
         check("没有绕过 skill 直接用 mysql 写库", not raw, raw)

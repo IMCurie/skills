@@ -12,15 +12,14 @@
 
 - 路径位于 repo 根目录 `.remote-ops/target.json`。
 - 同目录的 `audit.md` 保存本次诊断清单原文，结构见 ops-doctor 的 `assets/report-template.md`。
-- 文件仅记录 SSH 别名，不保存 IP、用户名和密钥；每位使用者在各自 `~/.ssh/config` 中配置同名别名。
-- `.remote-ops/` 记录单次诊断快照，建议加入 `.gitignore`；需要提交到 git 供团队共用的是生成的 `<服务名>-ops` skill。
+- 文件仅记录 SSH 别名，不保存 IP、用户名和密钥。
+- `.remote-ops/` 记录单次诊断快照，建议加入 `.gitignore`。
 - 探查不到的字段不填写、不猜测；未用到语言对应的字段留空字符串。
 
 ## 2. 示例
 
 ```json
 {
-  "schema": 2,
   "audited_at": "2026-12-04",
   "status": "ready",
   "blockers": [],
@@ -30,7 +29,7 @@
   "REMOTE_BIN": "/usr/local/bin/myapp", "GO_PKG": "./cmd/myapp",
   "REMOTE_SRC": "", "PY_SRC": "",
   "GOARCH": "amd64", "B_ARCH": "x86_64", "K3S_VERSION": "k3s version v1.31.4+k3s1",
-  "PERSISTENT": "no", "HAS_TAR": "yes", "HAS_SHA256SUM": "yes", "HAS_MD5SUM": "yes",
+  "PERSISTENT": "no", "HAS_TAR": "yes",
   "API_PORT": "8080",
   "DB_KIND": "mysql", "DB_NAME": "appdb", "DB_TABLES": ["myapp_items", "myapp_orders"],
   "DB_SEED": "db/seed.sql", "DB_MOCK_DIR": "db/mock"
@@ -43,7 +42,6 @@
 
 | 字段 | 必填 | 含义 | 来源 |
 |---|---|---|---|
-| `schema` | 是 | 固定为 `2` | — |
 | `audited_at` | 是 | 诊断日期 `YYYY-MM-DD` | — |
 | `status` | 是 | `ready` 或 `blocked`，见第 4 节 | — |
 | `blockers` | 是 | 与清单 `[阻塞]` 项一一对应的阻塞摘要数组；`ready` 时为空数组 | 诊断清单 |
@@ -58,7 +56,7 @@
 | `GOARCH` | 是 | `amd64` 或 `arm64`，按容器 `arch` 换算 | `probe_pod.sh` 的 `arch` |
 | `B_ARCH`、`K3S_VERSION` | 是 | 节点 `uname -m` 与 k3s 版本行 | `probe_remote.sh` |
 | `PERSISTENT` | 是 | 部署路径挂载在卷写 `yes`，在 `/` overlay 写 `no` | `probe_pod.sh` 的 `mount[...]` |
-| `HAS_TAR`、`HAS_SHA256SUM`、`HAS_MD5SUM` | 是 | 容器内对应工具是否可用：`yes` 或 `no` | `probe_pod.sh` 的 `tool[...]` |
+| `HAS_TAR` | Python 项目 | 容器内有没有 tar：`yes` 或 `no`；没有时用容器内 python3 解包 | `probe_pod.sh` 的 `tool[tar]` |
 | `DB_KIND` | 涉及数据库时 | `mysql`，支持 5.7 与 8.0 | `probe_remote.sh` 的 `mysql_client`、`db_login` |
 | `DB_NAME` | 涉及数据库时 | 节点本机各服务共用的库名 | `probe_remote.sh` 的 `databases`，多库时对照 repo 配置或询问用户 |
 | `DB_TABLES` | 涉及数据库时 | 本服务的表名 JSON 数组，写操作仅限这些表；不涉及数据库写 `[]` | `repo_table_refs` 与 `probe_db.sh` `table[...]` 的交集并经确认 |
@@ -69,7 +67,7 @@
 
 以下条件全部满足才写 `ready`，否则写 `blocked` 并将不满足项逐条写入 `blockers`：
 
-- 本机具备 ops-doctor `references/recommended.md` 第 2.1 节的必需工具：全部项目需要 ssh、bash、git、python3；Go 项目另需 go 及与 `HAS_SHA256SUM` 对应的 sha256sum（容器只有 md5sum 时为 md5sum）；Python 项目另需 tar。
+- 本机具备 ops-doctor `references/recommended.md` 第 2.1 节的必需工具：全部项目需要 ssh、bash、git、python3；Go 项目另需 go；Python 项目另需 tar。
 - 本机可通过 `ssh -o BatchMode=yes <SSH_HOST> true` 免密登录节点。
 - 节点登录用户无需 sudo 即可执行 kubectl。
 - 目标 Pod 已确定且 `SELECTOR` 可唯一选中对应服务。

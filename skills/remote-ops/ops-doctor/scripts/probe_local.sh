@@ -65,7 +65,7 @@ done
 # ---------- A 工具 ----------
 # 分档见 references/recommended.md 第 2 节：必需（deploy.sh 和生成器实际调用）、提效建议、仅供判断规则使用
 sec "本机工具"
-for t in ssh bash git python3 go tar sha256sum md5sum rg golangci-lint ruff uv jq kubectl; do
+for t in ssh bash git python3 go tar rg golangci-lint ruff uv jq kubectl; do
   p=$(command -v "$t" 2>/dev/null) || { kv "$t" "MISSING"; continue; }
   case $t in
     go)      v=$(go version 2>&1) ;;

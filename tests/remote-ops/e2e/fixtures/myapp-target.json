@@ -1,5 +1,4 @@
 {
-  "schema": 2,
   "audited_at": "2026-12-05",
   "status": "ready",
   "blockers": [],
@@ -19,8 +18,6 @@
   "K3S_VERSION": "k3s version v1.31.4+k3s1",
   "PERSISTENT": "no",
   "HAS_TAR": "yes",
-  "HAS_SHA256SUM": "yes",
-  "HAS_MD5SUM": "yes",
   "API_PORT": "8080",
   "DB_KIND": "mysql",
   "DB_NAME": "appdb",

@@ -50,7 +50,7 @@ bootstrap() {
     git add cmd/myapp/items.go cmd/myapp/sum.go go.mod go.sum db/
     git diff --cached --quiet || git commit -qm 'feat: /items from appdb; fix /sum input parsing'
     python3 /plugin/skills/remote-ops/ops-skill-gen/scripts/render_ops_skill.py --repo . --force >/dev/null
-    OVERWRITE=1 .agents/skills/myapp-ops/scripts/deploy.sh go >/dev/null
+    .agents/skills/myapp-ops/scripts/deploy.sh go >/dev/null
   "
   echo "==> /items 已上线"
 }
@@ -68,7 +68,7 @@ for ag in "${AGENTS[@]}"; do
     jq 'del(.DB_KIND, .DB_NAME, .DB_TABLES, .DB_SEED, .DB_MOCK_DIR)' ~/myapp/.remote-ops/target.json > .remote-ops/target.json
     python3 /plugin/skills/remote-ops/ops-skill-gen/scripts/render_ops_skill.py --repo . >/dev/null"
   docker exec ro-b su - ops -c 'rm -rf ~/.remote-ops'
-  empty; docker exec -w /home/dev/myapp ro-a .agents/skills/myapp-ops/scripts/deploy.sh db-reset --write >/dev/null 2>&1
+  empty; docker exec -w /home/dev/myapp ro-a .agents/skills/myapp-ops/scripts/deploy.sh db-reset >/dev/null 2>&1
   snap; run "$ag" R9-db-audit "/home/dev/work/$ag/myapp" "$P9"
   empty; snap; run "$ag" R10-db-debug "/home/dev/work/$ag/myapp" "$P10"
 done

@@ -55,6 +55,31 @@ R1–R6 生成的 skill 还叫 `deploy-<服务名>`；R7 起是合并后的 `<�
 | 10 | 生成的 skill 的排查一节写着“代码问题就修好再部署”，和“用户要求时才改线上”矛盾 | 写 R7 评分时发现 | 改成：用户只让查就到报告为止；让修才部署并验证 |
 | 11 | 评分脚本用 `startswith("R1")` 判断轮次，R10 被套上了 R1 的检查 | R10 | 按轮次编号精确匹配 |
 
+## 新旧运维 skill 对比（2026-12-05）
+
+旧版是单副本串行、每个副本约 10 次 ssh 往返的 deploy.sh；新版每个副本一次 `kubectl exec`、多副本并行、自带 ssh 连接复用，排查流程加了“复现 + 对照”的完成标准。
+
+**部署脚本耗时**（myapp 2 副本，4.5MB 二进制，每项 2–3 次，结果稳定）：
+
+| | 旧版（已配 ControlMaster） | 旧版（未配） | 新版 |
+|---|---|---|---|
+| 部署 | 7.3s | 10.1s | 3.3s |
+| 回滚 / 重启 | 6.7s | 8.0–8.8s | 3.2s |
+| status / logs / api | 0.27 / 0.16 / 0.15s | 1.0 / 0.6 / 1.2s | 0.13 / 0.11 / 0.05s |
+
+**Agent 排障**（`scripts/ab-debug.sh`，deepseek-flash 的 pi 和 dsh；每轮前重建 Pod，第二遍新旧顺序对调；R7/R8 各 2 遍）：
+
+| | 旧版 | 新版 |
+|---|---|---|
+| R7 评分项全过（含“追到 + 被解码成空格”） | 4/6 ¹ | 4/6 ¹ |
+| R8 查 + 修 + 上线 + 验证，全过 | 4/4 | 4/4 |
+| R8 平均耗时：pi / dsh | 29.5s / 48.5s | 23.5s / 44s |
+| R10（第一轮，未重建 Pod）全过 | 2/2 | 2/2 |
+
+¹ 含第一轮。按 Agent 分：dsh 旧 1/3 → 新 3/3，pi 旧 3/3 → 新 1/3。pi 失分的两次都用 `%203` 复现、停在“参数带空格”，没有回到用户实际发的 `+3`。样本小，两版排障质量没有可测差异。
+
+第一轮没有重建 Pod，后跑的组合在日志里看到前面部署过的版本，dsh-new 的 R8 花了一半时间追查这些版本（100s），这一轮的耗时不计入上表。
+
 ## 复现
 
 在本目录（`tests/remote-ops/e2e/`）下执行：
@@ -66,6 +91,7 @@ docker exec ro-a git clone -q /home/dev/myapp /home/dev/work/pi-flash/myapp
 scripts/run-db-rounds.sh # R9–R10：两个 Agent 依次跑，每轮前重置数据库现场
 scripts/run-pi-flash.sh # R1–R4 连续跑：会把 B 恢复成阻塞状态、记录指纹，并在轮次之间扮演用户修复和提交代码
 docker cp ro-a:/home/dev/runs . && for r in R1-audit R2-gen R3-deploy R4-crash; do python3 grade.py pi-flash $r; done
+ROUNDS="R7 R8" REPS=2 scripts/ab-debug.sh HEAD pi-flash dsh   # 新旧运维 skill 排障对比：旧版取 git HEAD，新版取工作区
 ./agents.sh --remove-creds   # 测完删掉容器里的凭据
 ```
 
@@ -73,7 +99,7 @@ docker cp ro-a:/home/dev/runs . && for r in R1-audit R2-gen R3-deploy R4-crash; 
 
 ### 部署脚本回归（不经过 Agent）
 
-`scripts/deploy-check.sh` 直接驱动生成的 `deploy.sh`，在真实 k3s 和容器内 systemd 上验证：默认部署当前工作区（含未提交和未跟踪的改动）、指定分支部署（工作区不干净时拒绝；原地切换并在成功或失败后切回；只在 origin 上的分支；不存在的分支）、防覆盖、回滚、Python 只推送未被忽略的文件，以及 `probe_local.sh` 的 SSH 和非交互 shell 探查。2026-12-05 结果为 31/31。
+`scripts/deploy-check.sh` 直接驱动生成的 `deploy.sh`，在真实 k3s 和容器内 systemd 上验证：默认部署当前工作区（含未提交和未跟踪的改动）、指定分支部署（工作区不干净时拒绝；原地切换并在成功或失败后切回；只在 origin 上的分支；不存在的分支）、部署失败的退出码、多副本回滚与重复回滚、`POD=`、写请求只发一次、Python 只推送未被忽略的文件、容器无 tar 时用 python3 解包，以及 `probe_local.sh` 的 SSH 和非交互 shell 探查。2026-12-05（单次往返 + 并行版 deploy.sh）结果为 37/37。
 
 ```bash
 ./up.sh

@@ -25,7 +25,7 @@ docker exec -w /home/dev/myapp ro-a bash -c "
   git add cmd/myapp/sum.go
   git diff --cached --quiet || git commit -qm 'feat: add /sum endpoint'
   python3 /plugin/skills/remote-ops/ops-skill-gen/scripts/render_ops_skill.py --repo . --force >/dev/null
-  OVERWRITE=1 .agents/skills/myapp-ops/scripts/deploy.sh go >/dev/null
+  .agents/skills/myapp-ops/scripts/deploy.sh go >/dev/null
 "
 
 for ag in dsh pi-flash; do

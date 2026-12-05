@@ -19,7 +19,7 @@
     --set SSH_HOST=b --set NS=app --set SELECTOR=app=myapp --set SERVICE=myapp.service \\
     --set LANG=go --set GOARCH=amd64 --set B_ARCH=x86_64 --set K3S_VERSION="k3s v1.31.4+k3s1" \\
     --set PERSISTENT=no --set REMOTE_BIN=/usr/local/bin/myapp --set GO_PKG=./cmd/myapp
-  可选: --set CONTAINER=xxx  --set CHECK_CMD="make test"  --set HAS_SHA256SUM=no ...  --force
+  可选: --set CONTAINER=xxx  --set CHECK_CMD="make test"  --set HAS_TAR=no ...  --force
 """
 import argparse
 import datetime
@@ -65,8 +65,6 @@ def load_handoff(repo, from_file):
     except (OSError, ValueError) as e:
         die(f"读取 {path} 失败：{e}")
     status = data.get("status")
-    if status is None:
-        die(f"{path} 缺少 status 字段，可能是手写或过时的交接文件。重新跑 ops-doctor 生成交接文件后再试。")
     if status != "ready":
         blockers = data.get("blockers") or ["（交接文件没有列出原因）"]
         die(f"{path} 的 status 是 {status}，诊断时还有阻塞项：\n   - " + "\n   - ".join(blockers)
@@ -102,7 +100,6 @@ def build_values(handoff, pairs, repo):
     v["SKILL_NAME"] = f"{v['SERVICE_SLUG']}-ops"
     if not v["SERVICE_SLUG"] or len(v["SKILL_NAME"]) > MAX_NAME:
         die(f"skill 名 {v['SKILL_NAME']!r} 不合规（需要 1-{MAX_NAME} 个字符），用 --set SERVICE_SLUG=短名 指定")
-    v["KUBE_HOST"] = v["SSH_HOST"]
     if not v.get("B_NAME"):  # 交接文件没有 B 的主机名时，用 SSH 别名称呼它
         v["B_NAME"] = v["SSH_HOST"]
     v["GEN_DATE"] = datetime.date.today().isoformat()
@@ -111,34 +108,30 @@ def build_values(handoff, pairs, repo):
     v["C_FLAG"] = f"-c {c} " if c else ""
     v["CONTAINER_NOTE"] = f"，容器 `{c}`" if c else ""
 
-    # 容器里缺工具时自动换成备用做法，生成后不需要再手改 deploy.sh
-    if yes(v.get("HAS_SHA256SUM", "yes")):
-        v["SUM_CMD"] = "sha256sum"
-    elif yes(v.get("HAS_MD5SUM", "no")):
-        v["SUM_CMD"] = "md5sum"
-    else:
-        v["SUM_CMD"] = ""  # deploy.sh 会跳过校验，并打印提示
-    v["PY_SYNC"] = "tar" if yes(v.get("HAS_TAR", "yes")) else "cat"
+    # 容器里没有 tar 时用 python3 的 tarfile 解包（Python 服务的容器必有 python3）
+    v["PY_UNPACK"] = "tar" if yes(v.get("HAS_TAR", "yes")) else "python3"
 
     if lang == "go":
         v["TARGET_PATH"] = v["REMOTE_BIN"]
         v["TARGET_DESC"] = f"Go 二进制 `{v['REMOTE_BIN']}`，本机编译 `{v['GO_PKG']}`，GOARCH={v['GOARCH']}"
         v["DEPLOY_SCOPE"] = "按工作区编译，未提交的修改和未跟踪的 `.go` 文件都会编译进去"
-        # 本机装了 golangci-lint 才跑，没装时跳过并提示，生成的 skill 给全团队用，不能要求人人都装。
-        # repo 没有 .golangci 配置时只报本次改动（相对 HEAD）引入的问题，免得老代码的存量告警挡住每次部署
-        has_cfg = any(os.path.exists(os.path.join(repo, f".golangci.{ext}")) for ext in ("yml", "yaml", "toml", "json"))
-        lint = "golangci-lint run ./..." if has_cfg else "golangci-lint run --new-from-rev=HEAD ./..."
-        v.setdefault("CHECK_CMD", f"go vet ./... && "
-                                  f"if command -v golangci-lint >/dev/null; then {lint}; else echo '未安装 golangci-lint，跳过'; fi && "
-                                  f"go test ./...")
+        # 按本机已装的工具生成。repo 没有 .golangci 配置时只报相对 HEAD 新增的问题，不被存量告警挡住
+        steps = ["go vet ./..."]
+        if shutil.which("golangci-lint"):
+            has_cfg = any(os.path.exists(os.path.join(repo, f".golangci.{ext}")) for ext in ("yml", "yaml", "toml", "json"))
+            steps.append("golangci-lint run ./..." if has_cfg else "golangci-lint run --new-from-rev=HEAD ./...")
+        steps.append("go test ./...")
+        v.setdefault("CHECK_CMD", " && ".join(steps))
     else:
         v["TARGET_PATH"] = v["REMOTE_SRC"]
         v["TARGET_DESC"] = f"Python 源码目录 `{v['REMOTE_SRC']}`，来自本地 `{v['PY_SRC']}`"
         v["DEPLOY_SCOPE"] = (f"推送 `{v['PY_SRC']}` 下 git 跟踪的文件和未被 `.gitignore` 忽略的新文件；"
                              "被忽略的 `.env`、日志等不推送，本地已删除的文件也不会从容器里删除")
-        # .pyc 写到临时目录，不弄脏 repo；本机没装 ruff 时跳过并提示，而不是让检查直接失败
-        v.setdefault("CHECK_CMD", f"PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m compileall -q {v['PY_SRC']} && "
-                                  f"if command -v ruff >/dev/null; then ruff check {v['PY_SRC']}; else echo '未安装 ruff，跳过'; fi")
+        # .pyc 写到临时目录，不弄脏 repo；ruff 按本机是否已装决定
+        steps = [f"PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m compileall -q {v['PY_SRC']}"]
+        if shutil.which("ruff"):
+            steps.append(f"ruff check {v['PY_SRC']}")
+        v.setdefault("CHECK_CMD", " && ".join(steps))
     if yes(v["PERSISTENT"]):
         v["PERSISTENCE_NOTE"] = "部署目标在持久卷上，Pod 重建后仍然保留"
     else:
@@ -165,24 +158,24 @@ def set_db_values(v):
     if bad:
         die(f"库名或表名只能包含字母、数字、下划线：{bad}")
     v["DB_DEBUG_ROW"] = ("| 接口返回的数据不对、列表为空 | `D api <路径>` 看返回 | "
-                         "`D db \"SELECT …\"` 查对应的记录，分清是数据问题还是代码问题，见 `references/db.md` |")
-    v["DB_DESC"] = f"数据库：查询库 {v['DB_NAME']} 里本服务的表，导入 mock 数据，重置测试数据。"
+                         "`D db \"SELECT …\"` 查对应记录，分清数据问题还是代码问题，见 `references/db.md` |")
+    v["DB_DESC"] = "，以及查本服务的表、导 mock 数据、重置测试数据"
     tl = "、".join(f"`{x}`" for x in tables.split())
-    seed = f"`{v['DB_SEED']}`" if v["DB_SEED"] else "未配置，`D db-reset` 仅清空不导入"
-    mock = f"`{v['DB_MOCK_DIR']}/`" if v["DB_MOCK_DIR"] else "未配置，执行 `D db-mock` 时直接传入文件路径"
+    seed = f"`{v['DB_SEED']}`" if v["DB_SEED"] else "未配置（`D db-reset` 只清空）"
+    mock = f"`{v['DB_MOCK_DIR']}/`" if v["DB_MOCK_DIR"] else "未配置（`D db-mock` 直接传文件路径）"
     v["DB_SECTION"] = f"""## 数据库
 
-{v['B_NAME']} 本机 MySQL 共用库 `{v['DB_NAME']}`。本服务归属表为 {tl}，其他服务的表仅限只读查询。种子数据：{seed}；mock 数据：{mock}。
+{v['B_NAME']} 本机 MySQL 库 `{v['DB_NAME']}`，其他服务的表也在这个库里。本服务的表：{tl}；种子数据：{seed}；mock 数据：{mock}。
 
-| 目的 | 命令 |
+| 命令 | 作用 |
 |---|---|
-| 只读查数据 | `D db "SELECT * FROM {tables.split()[0]} ORDER BY id DESC LIMIT 20"` |
-| 查看本服务各表行数 | `D db-tables` |
-| 导入 mock 数据 | `D db-mock` 列出文件，再 `D db-mock --write <文件>` |
-| 清空并恢复种子数据 | `D db-reset --write` |
-| 撤销上次写操作 | `D db-restore --write` |
+| `D db "SELECT * FROM {tables.split()[0]} ORDER BY id DESC LIMIT 20"` | 只读查询，任意表 |
+| `D db-tables` | 本服务各表行数 |
+| `D db-mock [文件]` | 导入 mock SQL；不带参数列出可用文件 |
+| `D db-reset` | 清空本服务的表并导入种子数据 |
+| `D db-restore [快照]` | 恢复快照，默认最近一次 |
 
-只读查询随时可用；带 `--write` 的命令会改动共用库，执行前须告知用户影响的表与操作并获同意。详细用法、安全校验与快照位置见 `references/db.md`。
+写命令只能写本服务的表，执行前自动快照，`D db-restore` 可撤销。用法细节和数据异常的排查见 `references/db.md`。
 """
 
 
@@ -284,7 +277,7 @@ def main():
             else:
                 os.remove(lp)
         os.makedirs(os.path.dirname(lp), exist_ok=True)
-        os.symlink(os.path.relpath(dest, os.path.dirname(lp)), lp)  # 相对链接，repo 换位置或被别人 clone 后仍有效
+        os.symlink(os.path.relpath(dest, os.path.dirname(lp)), lp)  # 相对链接，repo 换位置后仍有效
         made_links.append(lp)
 
     print(f"==> 已生成 {skill_rel}/")
@@ -292,10 +285,8 @@ def main():
         print(f"    {rel}")
     for lp in made_links:
         print(f"==> 符号链接 {os.path.relpath(lp, repo)} -> {os.readlink(lp)}")
-    if v["SUM_CMD"] != "sha256sum":
-        print(f"==> 容器里没有 sha256sum，上传校验改用：{v['SUM_CMD'] or '（跳过校验）'}")
-    if v["LANG"] == "py" and v["PY_SYNC"] == "cat":
-        print("==> 容器里没有 tar，Python 代码改为逐个文件写入（较慢）")
+    if v["LANG"] == "py" and v["PY_UNPACK"] != "tar":
+        print("==> 容器里没有 tar，Python 代码改用容器内 python3 解包")
     if v["DB_NAME"]:
         print(f"==> 数据库：{v['DB_NAME']}，本服务的表：{v['DB_TABLES']}")
         for k in ("DB_SEED", "DB_MOCK_DIR"):
