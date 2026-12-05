@@ -69,6 +69,7 @@
 
 以下条件全部满足才写 `ready`，否则写 `blocked` 并将不满足项逐条写入 `blockers`：
 
+- 本机具备 ops-doctor `references/recommended.md` 第 2.1 节的必需工具：全部项目需要 ssh、bash、git、python3；Go 项目另需 go 及与 `HAS_SHA256SUM` 对应的 sha256sum（容器只有 md5sum 时为 md5sum）；Python 项目另需 tar。
 - 本机可通过 `ssh -o BatchMode=yes <SSH_HOST> true` 免密登录节点。
 - 节点登录用户无需 sudo 即可执行 kubectl。
 - 目标 Pod 已确定且 `SELECTOR` 可唯一选中对应服务。

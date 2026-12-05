@@ -41,6 +41,7 @@ ssh <SSH_HOST> "bash -s -- <NS> <pod> <SERVICE> [CONTAINER]" < <skill-dir>/scrip
 
 逐项核对以下条目：
 
+- [ ] 本机必需工具齐全：`command -v ssh bash git python3`，Go 项目加 `go` 和 `sha256sum`（容器只有 md5sum 时为 `md5sum`），Python 项目加 `tar`
 - [ ] 能匹配到目标 Pod
 - [ ] PID 1 为 systemd
 - [ ] 目标服务处于 active 状态
@@ -50,9 +51,9 @@ ssh <SSH_HOST> "bash -s -- <NS> <pod> <SERVICE> [CONTAINER]" < <skill-dir>/scrip
 - [ ] 若配置了 `DB_TABLES`：`ssh <SSH_HOST> 'mysql -N <DB_NAME> -e "SHOW TABLES"'` 可列出表且包含 `DB_TABLES` 中所有表；数据库连不上不阻塞生成，交付时告知即可
 - [ ] `service_listen_ports` 包含 `API_PORT`；交接文件缺失 `API_PORT` 时用 `--set API_PORT=端口` 补齐，监听多端口时向用户确认 HTTP 端口
 
-前三项任意一条不满足时停止生成，建议先运行 ops-doctor；其余项与交接文件不一致时，告知用户变更点并用 `--set` 传入新值。
+前四项任意一条不满足时停止生成，告知缺失项并建议先运行 ops-doctor；其余项与交接文件不一致时，告知用户变更点并用 `--set` 传入新值。
 
-**完成标准**：前三项全部通过，所有变更字段均已确定 `--set` 覆盖值。
+**完成标准**：前四项全部通过，所有变更字段均已确定 `--set` 覆盖值。
 
 ## 3. 渲染生成
 
