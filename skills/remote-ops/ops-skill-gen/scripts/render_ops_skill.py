@@ -109,7 +109,7 @@ def build_values(handoff, pairs):
     if not v.get("B_NAME"):  # 交接文件没有 B 的主机名时，用 SSH 别名称呼它
         v["B_NAME"] = v["SSH_HOST"]
     v["GEN_DATE"] = datetime.date.today().isoformat()
-    v["API_PORT_DESC"] = f"`{v['API_PORT']}`（探查自服务进程监听的端口）" if v["API_PORT"] else "未探查到；调接口时用 `API_PORT=端口` 指定"
+    v["API_PORT_DESC"] = f"`{v['API_PORT']}`，来自服务进程监听端口" if v["API_PORT"] else "未探查到，调接口时用 `API_PORT=端口` 指定"
     c = v["CONTAINER"]
     v["C_FLAG"] = f"-c {c} " if c else ""
     v["CONTAINER_NOTE"] = f"，容器 `{c}`" if c else ""
@@ -125,19 +125,19 @@ def build_values(handoff, pairs):
 
     if lang == "go":
         v["TARGET_PATH"] = v["REMOTE_BIN"]
-        v["TARGET_DESC"] = f"Go 二进制 `{v['REMOTE_BIN']}`（本机编译 `{v['GO_PKG']}`，GOARCH={v['GOARCH']}）"
+        v["TARGET_DESC"] = f"Go 二进制 `{v['REMOTE_BIN']}`，本机编译 `{v['GO_PKG']}`，GOARCH={v['GOARCH']}"
         v.setdefault("CHECK_CMD", "go vet ./... && go test ./...")
     else:
         v["TARGET_PATH"] = v["REMOTE_SRC"]
-        v["TARGET_DESC"] = f"Python 源码目录 `{v['REMOTE_SRC']}`（来自本地 `{v['PY_SRC']}`）"
+        v["TARGET_DESC"] = f"Python 源码目录 `{v['REMOTE_SRC']}`，来自本地 `{v['PY_SRC']}`"
         # .pyc 写到临时目录，不弄脏 repo；本机没装 ruff 时跳过并提示，而不是让检查直接失败
         v.setdefault("CHECK_CMD", f"PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m compileall -q {v['PY_SRC']} && "
                                   f"if command -v ruff >/dev/null; then ruff check {v['PY_SRC']}; else echo '未安装 ruff，跳过'; fi")
     if yes(v["PERSISTENT"]):
         v["PERSISTENCE_NOTE"] = "部署目标在持久卷上，Pod 重建后仍然保留"
     else:
-        v["PERSISTENCE_NOTE"] = (f"部署目标在容器可写层，Pod 重建（删除 Pod、更新 Deployment、{v['B_NAME']} 重启）后"
-                                 "会恢复成镜像里的版本，需要重新部署")
+        v["PERSISTENCE_NOTE"] = (f"部署目标在容器可写层，Pod 重建、更新 Deployment 或 {v['B_NAME']} 重启后"
+                                 "会恢复为镜像版本，需要重新部署")
     set_db_values(v)
     return v
 
@@ -162,21 +162,21 @@ def set_db_values(v):
                          "`D db \"SELECT …\"` 查对应的记录，分清是数据问题还是代码问题，见 `references/db.md` |")
     v["DB_DESC"] = f"数据库：查询库 {v['DB_NAME']} 里本服务的表，导入 mock 数据，重置测试数据。"
     tl = "、".join(f"`{x}`" for x in tables.split())
-    seed = f"`{v['DB_SEED']}`" if v["DB_SEED"] else "未配置（`D db-reset` 只清空，不导入）"
-    mock = f"`{v['DB_MOCK_DIR']}/`" if v["DB_MOCK_DIR"] else "未配置（`D db-mock` 时直接给出文件路径）"
+    seed = f"`{v['DB_SEED']}`" if v["DB_SEED"] else "未配置，`D db-reset` 仅清空不导入"
+    mock = f"`{v['DB_MOCK_DIR']}/`" if v["DB_MOCK_DIR"] else "未配置，执行 `D db-mock` 时直接传入文件路径"
     v["DB_SECTION"] = f"""## 数据库
 
-{v['B_NAME']} 本机上的 MySQL，库 `{v['DB_NAME']}`。这个库所有服务共用，本服务的表是 {tl}；其他服务的表只能查，不能写。种子数据：{seed}；mock 数据：{mock}。
+{v['B_NAME']} 本机 MySQL 共用库 `{v['DB_NAME']}`。本服务归属表为 {tl}，其他服务的表仅限只读查询。种子数据：{seed}；mock 数据：{mock}。
 
-| 要做的事 | 命令 |
+| 目的 | 命令 |
 |---|---|
-| 查数据（只读） | `D db "SELECT * FROM {tables.split()[0]} ORDER BY id DESC LIMIT 20"` |
-| 本服务各表有多少行 | `D db-tables` |
+| 只读查数据 | `D db "SELECT * FROM {tables.split()[0]} ORDER BY id DESC LIMIT 20"` |
+| 查看本服务各表行数 | `D db-tables` |
 | 导入 mock 数据 | `D db-mock` 列出文件，再 `D db-mock --write <文件>` |
-| 清空并恢复成种子数据 | `D db-reset --write` |
-| 撤销上一次写操作 | `D db-restore --write` |
+| 清空并恢复种子数据 | `D db-reset --write` |
+| 撤销上次写操作 | `D db-restore --write` |
 
-查数据随时可以。带 `--write` 的命令会改动所有服务共用的库：先告诉用户要做什么、影响哪些表，用户同意后再执行。用法细节、安全检查和快照的位置见 `references/db.md`。
+只读查询随时可用；带 `--write` 的命令会改动共用库，执行前须告知用户影响的表与操作并获同意。详细用法、安全校验与快照位置见 `references/db.md`。
 """
 
 

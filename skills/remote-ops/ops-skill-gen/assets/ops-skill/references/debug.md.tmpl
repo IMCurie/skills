@@ -1,48 +1,48 @@
 # 排查 {{SERVICE}}
 
-`D` 是 `{{SKILL_DIR}}/scripts/deploy.sh`。本文的命令都是只读的。
+`D` 指 `{{SKILL_DIR}}/scripts/deploy.sh`。本文件所列命令均为只读操作。
 
 ## 按现象排查
 
-| 现象 | 先看什么 | 再看什么 |
+| 现象 | 首选检查 | 深入排查 |
 |---|---|---|
-| 服务反复重启 | `D status` 里的 `NRestarts` 和退出码 | `D logs 100`，看每次重启前的最后几行 |
-| 服务起不来 | `D status` 里的退出码 | `D unit`：ExecStart、Environment、WorkingDirectory；`D exec ls -la <用到的路径>` 看文件在不在 |
-| 接口报错或返回不对 | `D api <路径>`，复现一次 | `D since "5 min ago"` 或 `D grep <错误关键字>`，看复现那一刻的日志 |
-| 只有部分请求出错 | `D api <路径>`，比较各副本的返回 | 只有一个副本不对时，`POD=<名字> D version`、`POD=<名字> D logs 200` |
-| 改了代码但行为没变 | `D version`：线上版本和本地是否一致 | 版本带 `-dirty` 表示部署时有未提交的改动，线上代码不对应任何一个提交，以部署当时的工作区为准 |
-| 接口连不上 | `D status`：服务在不在跑 | `D exec cat /proc/net/tcp`（第 4 列 `0A` 是监听中，第 2 列冒号后是十六进制端口），确认服务监听的端口和 `D api` 用的一致 |
-| 找不到 Pod，或者 Pod 刚被重建 | `D pods` | `D describe`、`D events`。{{PERSISTENCE_NOTE}} |
-| 某个时间点出过问题 | `D since "2026-12-04 10:00" "2026-12-04 10:30"` | 日志太多时用 `D grep <关键字> "<起始时间>"` 缩小范围 |
+| 服务反复重启 | `D status` 查看 `NRestarts` 和退出码 | `D logs 100` 查看每次重启前最后几行 |
+| 服务启动失败 | `D status` 查看退出码 | `D unit` 检查 `ExecStart`、`Environment`、`WorkingDirectory`；`D exec ls -la <路径>` 确认文件存在 |
+| 接口报错或返回异常 | `D api <路径>` 复现一次 | `D since "5 min ago"` 或 `D grep <关键字>` 查看对应时刻日志 |
+| 仅部分请求出错 | `D api <路径>` 对比各副本返回 | 对异常副本执行 `POD=<名称> D version`、`POD=<名称> D logs 200` |
+| 改代码后行为未变 | `D version` 比对线上与本地版本 | 版本带 `-dirty` 表示部署时有未提交改动，以当时工作区为准 |
+| 接口无法连接 | `D status` 确认服务在运行 | `D exec cat /proc/net/tcp` 确认监听端口与 `D api` 一致：第 4 列 `0A` 为监听态，第 2 列冒号后为十六进制端口 |
+| Pod 消失或刚重建 | `D pods` | `D describe`、`D events`。{{PERSISTENCE_NOTE}} |
+| 特定时段曾出故障 | `D since "2026-12-04 10:00" "2026-12-04 10:30"` | 日志过多时改用 `D grep <关键字> "<起始时间>"` 缩小范围 |
 {{DB_DEBUG_ROW}}
 
-每次只改变一个因素去验证猜测。比如怀疑是配置问题，先用 `D exec cat <配置文件>` 确认，再下结论。
+每次只验证一个假设，先用 `D exec cat <配置文件>` 等只读命令取证，再下结论。
 
-## D api：调用服务的 HTTP 接口
+## D api：调用 HTTP 接口
 
 ```bash
-D api /healthz                          # GET，每个副本各调一次，输出状态行、响应头和响应体
-D api GET "/users?id=1"                 # 带查询参数时整个路径加引号
-D api HEAD /                            # 只看响应头
-POD=7x9k D api /metrics                 # 只调一个副本
-API_HEADER='Authorization: Bearer <用户给的 token>' D api /admin/stats
-D api --write POST /jobs '{"id": 1}'    # 写请求：只发给一个 Pod，请求体默认按 JSON 发送
+D api /healthz                          # GET，逐副本调用，输出状态行、响应头与响应体
+D api GET "/users?id=1"                 # 路径含查询参数时整体加引号
+D api HEAD /                            # 仅查看响应头
+POD=7x9k D api /metrics                 # 仅调用单个副本
+API_HEADER='Authorization: Bearer <token>' D api /admin/stats
+D api --write POST /jobs '{"id": 1}'    # 写请求仅发往单个 Pod，默认 JSON 请求体
 API_CTYPE=text/plain D api --write PUT /note 'hello'
 ```
 
-- **端口：** {{API_PORT_DESC}}。服务监听别的端口时，用 `API_PORT=端口 D api …`。
-- **怎么调到的：** 默认在 {{B_NAME}} 上用 curl 访问 Pod IP，所以容器里不需要有 curl。{{B_NAME}} 上没有 curl 时，自动改成在容器里访问 `127.0.0.1`，依次尝试 curl、python3、wget。`API_VIA=node` 或 `API_VIA=pod` 可以强制走某一条路。
-- **GET、HEAD、OPTIONS** 随时可以调。**POST、PUT、PATCH、DELETE** 可能改动线上数据，脚本要求加 `--write`。加之前先告诉用户要调哪个接口、带什么数据、会改什么，用户同意后再执行。
-- **输出：** 每个 Pod 最多显示 20000 字节，超出部分截断。请求失败（连不上、超时）时脚本以非 0 退出，并提示先检查服务状态和端口。
-- **认证：** token、cookie 等由用户提供，通过 `API_HEADER` 传入。不要去容器的配置文件、环境变量里找凭据。
+- **端口**：{{API_PORT_DESC}}。需访问其他端口时用 `API_PORT=端口 D api ...`。
+- **调用链路**：默认在 {{B_NAME}} 上通过 curl 直连 Pod IP，不要求容器内置 curl；若节点无 curl，自动退回容器内访问 `127.0.0.1`，依次尝试 curl、python3、wget。可用 `API_VIA=node` 或 `API_VIA=pod` 强制指定路径。
+- **读写分离**：`GET`、`HEAD`、`OPTIONS` 可直接调用；`POST`、`PUT`、`PATCH`、`DELETE` 必须附加 `--write`，且执行前须向用户说明目标接口、请求体与数据影响并获同意。
+- **输出截断与失败**：单 Pod 输出上限 20000 字节；连接失败或超时时脚本非 0 退出，应先检查服务状态和监听端口。
+- **认证**：token、cookie 由用户提供并通过 `API_HEADER` 传入，不从容器配置或环境变量里翻找凭据。
 
-## 子命令覆盖不到时
+## 子命令覆盖不到时的退路
 
-可以直接用 kubectl，但只做只读操作。Pod 名要现取，因为 Pod 重建后名字会变：
+可直接运行只读 kubectl 命令。Pod 重建后名称会变化，需实时查询 Pod 名：
 
 ```bash
 ssh {{SSH_HOST}} 'kubectl -n {{NS}} get pods -l {{SELECTOR}} -o name'
-ssh {{SSH_HOST}} 'kubectl -n {{NS}} exec <上面取到的 pod> {{C_FLAG}}-- <命令>'
+ssh {{SSH_HOST}} 'kubectl -n {{NS}} exec <pod> {{C_FLAG}}-- <命令>'
 ```
 
-整条远程命令用单引号包住，原因见 SKILL.md 的规则。
+整条远程命令用单引号包裹，规则见 `SKILL.md`。

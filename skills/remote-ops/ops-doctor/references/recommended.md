@@ -1,12 +1,12 @@
 # 推荐基线与判断规则
 
-生成清单时，逐项拿探查结果和本文件对照。基线描述的是“默认推荐什么、为什么”；判断规则描述的是“探查到某种情况时，推荐要怎么变”。
+撰写清单时，将探查结果逐项与本文件对照。基线定义默认推荐配置及原因，判断规则定义特殊场景下的调整方案。
 
 ## 目录
 1. 默认方案
-2. A 的 CLI 基线
-3. A 的配置基线
-4. B 的配置基线
+2. 本机 CLI 基线
+3. 本机配置基线
+4. k3s 节点配置基线
 5. 判断规则
 6. 验证步骤
 
@@ -14,51 +14,49 @@
 
 ## 1. 默认方案
 
-- **A 负责编译。** kubectl 通过 `ssh <B> kubectl ...` 在 B 上执行，所以 A 不需要装 kubectl，不需要 kubeconfig，也不需要对 A 开放 B 的 6443 端口。
-- **推送产物：**
-  - Go：`kubectl exec -i <pod> -- sh -c 'cat > 路径.new'` 把二进制流式写进容器，比对 sha256 后用 `mv` 原子替换。直接覆盖正在运行的二进制会报 `Text file busy`，用 mv 换掉文件名则不会。
-  - Python：把代码 tar 打包，经管道解压进容器，解压前先备份目录。
-- **重启：** 在容器内执行 `systemctl restart <服务名>`。重启的只是服务进程，容器不重启，所以写进容器可写层的文件不会丢。
-- **日志：** 在容器内执行 `journalctl -u <服务名>`。服务的输出进的是容器里的 journald，`kubectl logs` 只能看到 systemd 自己的输出。
-- **统一入口：** 以上步骤全部封装在 ops-skill-gen 生成的项目专用运维 skill 里，路径是 `.agents/skills/<服务名>-ops/scripts/deploy.sh`。`.agents/skills/` 是多种 Coding Agent 共同读取的位置。Agent 只调用这个脚本，不自己拼多层引号的命令。
+- **本机编译，远程执行 kubectl**：通过 `ssh <SSH_HOST> kubectl ...` 在 k3s 节点执行，本机无需安装 kubectl、无需 kubeconfig，也不必对本机开放节点的 6443 端口。
+- **产物推送**：
+  - Go：通过 `kubectl exec -i <pod> -- sh -c 'cat > 路径.new'` 将二进制流式写入容器，校验 sha256 后用 `mv` 原子替换。直接覆盖运行中的二进制会触发 `Text file busy`，`mv` 替换文件名可避免该报错。
+  - Python：将代码打包为 tar 经管道解压至容器，解压前备份旧目录。
+- **服务重启**：在容器内执行 `systemctl restart <服务名>`。该操作仅重启服务进程而不重建容器，写入容器可写层的文件不会丢失。
+- **日志查看**：在容器内执行 `journalctl -u <服务名>`。服务输出进入容器内 journald，而 `kubectl logs` 只能看到 systemd 自身输出。
+- **统一入口**：上述步骤封装于 ops-skill-gen 生成的 `.agents/skills/<服务名>-ops/scripts/deploy.sh`。`.agents/skills/` 是多种 Coding Agent 通用的加载目录，Agent 统一调用该脚本，不手工拼接多层引号命令。
 
-## 2. A 的 CLI 基线
+## 2. 本机 CLI 基线
 
-| 工具 | 级别 | 条件和说明 |
+| 工具 | 级别 | 要求与说明 |
 |---|---|---|
-| ssh（openssh-client） | 必需 | 需要支持 `ssh -G`，即 OpenSSH 6.8 以上 |
-| bash | 必需 | deploy.sh 是 bash 脚本 |
-| git | 必需 | 用 commit 号当版本号 |
-| tar、sha256sum | 必需 | 在 coreutils / tar 里，一般已有 |
-| go | repo 有 go.mod 时必需 | 版本不低于 go.mod 里的 `go` 指令；如果有 `toolchain` 指令，以它为准 |
-| python3 | repo 是 Python 时必需 | 小版本最好和容器内一致 |
-| jq | 建议 | 在 A 上处理 `ssh <B> kubectl ... -o json` 返回的 JSON |
-| ruff | repo 是 Python 时建议 | 能抓到未定义变量、写错的 import 等 `compileall` 发现不了的错误 |
+| ssh / openssh-client | 必需 | 需支持 `ssh -G`，即 OpenSSH 6.8 及以上 |
+| bash | 必需 | `deploy.sh` 为 bash 脚本 |
+| git | 必需 | 使用 commit hash 作为版本号 |
+| tar、sha256sum | 必需 | 包含在 coreutils 与 tar 中，通常已预装 |
+| go | Go repo 必需 | 版本不低于 `go.mod` 的 `go` 指令；存在 `toolchain` 指令时以其为准 |
+| python3 | Python repo 必需 | 小版本尽量与容器内一致 |
+| jq | 建议 | 在本机解析 `ssh <SSH_HOST> kubectl ... -o json` 输出 |
+| ruff | Python repo 建议 | 可发现未定义变量、错误 import 等 `compileall` 无法检测的问题 |
 
-**不需要**：kubectl（默认的远程执行方式下用不到）、docker、helm、rsync、k9s、sshpass、tig、ncdu、delta、duf、httpie。
+**无需安装**：kubectl（默认远程执行方案用不到）、docker、helm、rsync、k9s、sshpass、tig、ncdu、delta、duf、httpie。Agent 需要非交互、纯文本或 JSON 输出、执行即退出的命令；交互式 TUI 会阻塞执行，sshpass 会将密码暴露在命令行中，应使用 SSH 密钥替代。
 
-不需要的原因：Agent 要的是不交互、输出纯文本或 JSON、跑完就退出的命令。交互式 TUI 会让 Agent 卡住；sshpass 会把密码暴露在命令行里，应该用密钥登录替代。
-
-**安装命令**（Debian / Ubuntu；其他发行版按探查到的包管理器调整）：
+Debian / Ubuntu 安装命令，其他发行版按探查到的包管理器调整：
 
 ```bash
 sudo apt install -y openssh-client git jq python3 python3-venv tar
 ```
 
-- Go：从 go.dev/dl 下载对应版本，解压到 `/usr/local/go`。
+- Go：从 go.dev/dl 下载对应版本，解压至 `/usr/local/go`。
 - ruff：`python3 -m venv .venv && .venv/bin/pip install ruff`。
-- zsh 用户装完新工具后执行一次 `rehash`，否则 zsh 可能还用着旧的命令缓存。
+- zsh 用户安装新工具后执行一次 `rehash`，刷新命令缓存。
 
-## 3. A 的配置基线
+## 3. 本机配置基线
 
 ### 3.1 SSH
 
-用密钥免密登录，并在 `~/.ssh/config` 里给 B 配一个别名：
+使用密钥免密登录，在 `~/.ssh/config` 中为 k3s 节点配置别名：
 
-```
+```sshconfig
 Host b
-  HostName <B的IP>
-  User <B上的用户>
+  HostName <节点IP>
+  User <节点登录用户>
   IdentityFile ~/.ssh/id_ed25519_b
   BatchMode yes
   ConnectTimeout 5
@@ -70,14 +68,14 @@ Host b
   ControlPersist 10m
 ```
 
-几个关键选项的作用：
+关键选项说明：
 
-- `BatchMode yes`：遇到需要输入的情况直接报错退出，不会弹出提示把 Agent 卡住。
-- `ControlMaster` / `ControlPersist`：复用连接。默认方案里每条 kubectl 都要走一次 ssh，开了这个之后，除了第一次以外几乎没有握手开销。
+- `BatchMode yes`：需要交互输入时直接报错退出，避免弹出提示卡死 Agent。
+- `ControlMaster` 与 `ControlPersist`：复用 SSH 连接，消除频繁执行远程 kubectl 的重复握手开销。
 
-用 `ssh -G <别名>` 的输出检查这些选项。探查脚本输出的 `host[...]` 行就是这个命令的结果。
+用 `ssh -G <别名>` 核对生效配置，探查脚本的 `host[...]` 行即来自该命令。
 
-建立免密登录的命令：
+建立免密登录的参考命令：
 
 ```bash
 ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_b -N ""
@@ -86,113 +84,110 @@ ssh-copy-id -i ~/.ssh/id_ed25519_b.pub <user>@<ip>
 
 ### 3.2 Shell 环境变量
 
-需要设置的变量：
+建议配置的变量：
 
 ```bash
 export PAGER=cat GIT_PAGER=cat SYSTEMD_PAGER=
 ```
 
-另外，Go 的路径（`/usr/local/go/bin` 和 `$HOME/go/bin`）要加进 PATH。
+Go 项目需将 `/usr/local/go/bin` 与 `$HOME/go/bin` 加入 `PATH`。
 
-变量写在哪里，取决于用户的 shell：
+写入位置按用户 shell 区分：
 
-- **zsh：写进 `~/.zshenv`。** Agent 一般用非交互的 `zsh -c` 执行命令，这种方式不读 `~/.zshrc`，但每次都会读 `~/.zshenv`。探查脚本里“从零启动的非交互 zsh”那一节，显示的就是只靠 `~/.zshenv` 能拿到什么。
-- **bash：** 非交互的 bash 不读 `~/.bashrc`。可以把变量写在 Agent 自己的环境变量配置里，或者写进 `~/.bashrc` 中 Ubuntu 默认那行 `case $- in *i*) ;; *) return;; esac` 之前。
+- **zsh**：写入 `~/.zshenv`。Agent 通常以非交互方式执行 `zsh -c`，不会读取 `~/.zshrc`，但每次都会读取 `~/.zshenv`。探查脚本中"从零启动的非交互 zsh"一节即反映仅靠 `~/.zshenv` 生效的结果。
+- **bash**：非交互 bash 不读取 `~/.bashrc`。可将变量配置在 Agent 环境变量中，或写在 `~/.bashrc` 顶部 Ubuntu 默认的 `case $- in *i*) ;; *) return;; esac` 之前。
 
-**zsh 通配符的坑：** zsh 会在 A 本地展开远程命令里的 `*` 和 `[ ]`，匹配不上时直接报 `no matches found`，命令根本发不到 B。解决办法是把整条远程命令用单引号包起来。生成的运维 skill 已经包含这条规则，不需要另外写进任何 Agent 指令文件。
+**zsh 通配符注意点**：zsh 会在本机提前展开远程命令里的 `*` 和 `[ ]`，匹配失败直接报 `no matches found`，导致命令发不到节点。整条远程命令必须用单引号包裹；生成的运维 skill 已内置该规则，无需写入其他 Agent 指令文件。
 
 ### 3.3 Go
 
-- 在项目目录执行一次 `go mod download` 预先下载依赖。编译缓存会保留，之后都是增量编译。
-- 依赖下载慢或失败时（常见于国内网络），设置 `go env -w GOPROXY=https://goproxy.cn,direct`。探查到的 GOPROXY 已经是可用的镜像时，不用提。
+- 在项目目录执行 `go mod download` 预热依赖缓存，后续保持增量编译。
+- 依赖下载受阻时，配置 `go env -w GOPROXY=https://goproxy.cn,direct`。探查到的 `GOPROXY` 已为可用镜像时无需提及。
 
 ### 3.4 Python
 
-在 A 上建一个和容器同小版本的 venv（`.venv`），用来做语法检查和跑 ruff。版本不一致时，可以用 uv 或 pyenv 装对应的版本。
+在本机建立与容器同小版本的 `.venv` 用于语法检查和运行 ruff；版本不一致时可用 uv 或 pyenv 安装对应版本。
 
-## 4. B 的配置基线
+## 4. k3s 节点配置基线
 
-1. **专用用户。** 用一个非 root 的普通用户，A 能用密钥免密 SSH 登录它。
-2. **这个用户不用 sudo 就能执行 kubectl。** 分两步，缺一不可：
+1. **专用非 root 用户**：使用普通用户供本机 SSH 密钥免密登录。
+2. **免 sudo 执行 kubectl**：以下两步缺一不可：
 
    ```bash
-   # ① 把 k3s.yaml 复制给这个用户，权限 600，属主是它自己
+   # ① 复制 k3s.yaml 给当前用户，属主设为该用户，权限 600
    sudo mkdir -p /home/<user>/.kube
    sudo cp /etc/rancher/k3s/k3s.yaml /home/<user>/.kube/config
    sudo chown -R <user>: /home/<user>/.kube && sudo chmod 600 /home/<user>/.kube/config
-   # ② 让非交互的 ssh 命令也能读到 KUBECONFIG（login shell 是 bash 时；zsh 写进 ~/.zshenv）
+   # ② 使非交互 ssh 也能读取 KUBECONFIG；登录 shell 为 bash 写 ~/.bashrc，zsh 写 ~/.zshenv
    sed -i '1i export KUBECONFIG=$HOME/.kube/config  # remote-ops' ~/.bashrc
    ```
 
-   为什么要第 ② 步：k3s 安装时，`/usr/local/bin/kubectl` 是指向 `k3s` 的符号链接（`probe_remote.sh` 的 `kubectl_path` 会显示 `-> .../k3s`）。k3s 自带的 kubectl 在没有 `KUBECONFIG` 时只读 `/etc/rancher/k3s/k3s.yaml`，不读 `~/.kube/config`，所以只做第 ① 步仍然会报 permission denied。
+   - **第 ② 步的原因**：k3s 默认将 `/usr/local/bin/kubectl` 软链到 `k3s`，探查脚本的 `kubectl_path` 会显示 `-> .../k3s`。k3s 内置 kubectl 未设置 `KUBECONFIG` 时只读 `/etc/rancher/k3s/k3s.yaml`，不读 `~/.kube/config`，因此只做第 ① 步仍会报 permission denied。若 `kubectl_path` 指向独立安装的 kubectl，仅需第 ① 步。
+   - **写在 `.bashrc` 第一行的原因**：`ssh <SSH_HOST> 'cmd'` 属于非交互执行，Debian / Ubuntu 的 bash 会读 `~/.bashrc`，但文件开头的 `case $- in *i*)...` 会使其立刻返回，其后的 export 均不生效。zsh 非交互时只读 `~/.zshenv`。
 
-   为什么要写在 `.bashrc` 第一行：`ssh b 'cmd'` 是非交互执行。Debian / Ubuntu 的 bash 在这种情况下仍会读 `~/.bashrc`，但文件开头的 `case $- in *i*)...` 会让它立刻返回，写在这一行之后的设置都不会生效。zsh 非交互时只读 `~/.zshenv`。
+3. **探查结果对应处理**：
+   - `kubectl_access: only via sudo k3s kubectl`：列为阻塞项。结合 `user_kubeconfig` 和 `KUBECONFIG_env` 精准给出缺失步骤：`user_kubeconfig: MISSING` 缺第 ① 步且通常缺第 ② 步；`user_kubeconfig` 存在但 `KUBECONFIG_env: <unset>` 且为 k3s 内置 kubectl，则只缺第 ② 步。
+   - `kubectl_access: FAILED`：先通过 `service[k3s]` 或 `sudo k3s kubectl get nodes` 确认 k3s 正在运行，再按上述步骤排查。
+   - 验证：`ssh <SSH_HOST> kubectl get nodes` 无需 sudo 即可列出节点。
 
-   `kubectl_path` 指向独立安装的 kubectl（不是 k3s）时，只做第 ① 步就够了。
+4. **节点本机 MySQL 配置**：仅在服务涉及数据库时需要。数据库位于节点本机的 MySQL 5.7 或 8.0，所有服务共用同一库，生成的 skill 通过 `ssh <SSH_HOST>` 在节点执行 `mysql` 与 `mysqldump`：
 
-3. **探查结果的对应关系：**
-   - `kubectl_access: only via sudo k3s kubectl`：列为 ⛔。看 `user_kubeconfig` 和 `KUBECONFIG_env`，只给出还缺的那一步：`user_kubeconfig: MISSING` 缺第 ①（通常第 ② 步也缺）；`user_kubeconfig` 已存在但 `KUBECONFIG_env: <unset>` 且 kubectl 是 k3s，缺第 ②。
-   - `kubectl_access: FAILED`：先确认 k3s 在运行（看 `service[k3s]` 或者 `sudo k3s kubectl get nodes`），再按上面处理。
-   - 验证：`ssh <B> kubectl get nodes` 不用 sudo 就能列出节点。
-
-4. **数据库（可选，服务用到数据库时）。** 数据库是 B 本机上的 MySQL（5.7 或 8.0），不在 Pod 里，所有服务的表在同一个库里。生成的 skill 通过 `ssh <B>` 在 B 上执行 `mysql` / `mysqldump`，所以要求：
-
-   - B 上有 `mysql` 和 `mysqldump`（`probe_remote.sh` 的 `mysql_client`、`mysqldump`）。缺的话：`sudo apt install -y mysql-client`。客户端是 8.0、服务端是 5.7 也可以：生成的 skill 会自动给 8.0 的 mysqldump 加上 `--column-statistics=0`。
-   - 登录用户能免密码登录数据库：`~/.my.cnf` 存在、权限 600。账号和密码问用户或 DBA 要，由用户自己写入，不经过 Agent：
+   - 节点安装 `mysql` 与 `mysqldump`，检查 `probe_remote.sh` 的 `mysql_client`、`mysqldump`；缺失时执行 `sudo apt install -y mysql-client`。客户端 8.0 连接服务端 5.7 同样可用，生成的 skill 会自动附加 `--column-statistics=0`。
+   - 登录用户配置免密登录文件 `~/.my.cnf` 且权限为 `600`。账号密码由用户或 DBA 直接写入节点，不经过 Agent：
 
      ```bash
-     ssh <B> 'umask 077; cat > ~/.my.cnf'    # 然后输入下面几行，Ctrl-D 结束
+     ssh <SSH_HOST> 'umask 077; cat > ~/.my.cnf'    # 输入以下内容，Ctrl-D 结束
      [client]
      user=<数据库账号>
      password=<密码>
-     host=127.0.0.1                           # 只有 MySQL 不提供本机 socket 时才需要这一行
+     host=127.0.0.1                                 # 仅在 MySQL 不提供本机 socket 时添加
      ```
 
-     账号的主机部分要和连接方式对上：走 socket 是 `'账号'@'localhost'`，走 `host=127.0.0.1` 是 `'账号'@'127.0.0.1'`。对不上时报 `Access denied for user '…'@'127.0.0.1'`。
-
-   - 这个账号对共用的库要有 `SELECT`（查询）；要用 mock 和重置，还要有 `INSERT, UPDATE, DELETE, DROP`（`TRUNCATE` 需要 `DROP` 权限）。`probe_db.sh` 的 `grant:` 行可以看到。
-   - 验证：`ssh <B> 'mysql -N -e "SELECT 1"'` 输出 `1`。
-
-   数据库的问题都不影响部署，列为 ⚠️，不算 ⛔。
+     账号的主机限制须与连接方式匹配：走 socket 对应 `'账号'@'localhost'`，走 TCP `127.0.0.1` 对应 `'账号'@'127.0.0.1'`，否则会报 `Access denied`。
+   - 权限要求：只读查询需要 `SELECT`；mock 与重置需要 `INSERT, UPDATE, DELETE, DROP`，其中 `TRUNCATE` 依赖 `DROP` 权限。可从 `probe_db.sh` 的 `grant:` 行确认。
+   - 验证：`ssh <SSH_HOST> 'mysql -N -e "SELECT 1"'` 输出 `1`。
+   - 所有数据库问题均不影响部署，记为建议项，不计入阻塞项。
 
 ## 5. 判断规则
 
-| 探查到的情况 | 影响 | 推荐 |
+| 探查情况 | 影响 | 推荐处理 |
 |---|---|---|
-| A 已有 kubectl，`local_kubeconfig: exists`，并且能连上 B | A 可以直接执行 kubectl | 两种方式都行。默认仍推荐远程执行，配置更少；并告诉用户 `KUBE_HOST= ./deploy.sh ...` 可以切换到本地 kubectl |
-| Pod 的 `pid1` 不是 systemd | systemctl 方案不成立。服务进程本身就是 PID 1，重启它就等于重启容器，写在可写层的改动会全部丢失 | 在清单开头明确告知。替代方案：把代码放到 hostPath 或 PVC 卷上，再用 `kubectl rollout restart`；或者重建镜像 |
-| 目标路径的挂载点是某个卷（hostPath / PVC） | 替换后即使 Pod 重建也会保留 | 注明“持久”。也可以直接写到 B 宿主机上对应的目录 |
-| 目标路径的挂载点是 `/`（overlay） | 文件写在容器可写层，Pod 重建后丢失 | 注明“临时”：Pod 重建后重新执行 deploy.sh；代码稳定后应该打进镜像 |
-| 容器里缺 tar | deploy.sh 的 Python 同步会失败 | 改成逐个文件用 `cat` 流式写入，或者换一个带 tar 的基础镜像 |
-| 容器里缺 sha256sum | Go 上传后的校验会失败 | 改用 md5sum，或者删掉校验那一行 |
-| 容器里没有 sh | 所有 `kubectl exec ... sh -c` 都用不了 | 很少见，systemd 镜像一般都有 sh。说明当前方案需要调整 |
-| B 或容器的架构是 aarch64 | Go 默认会编出 amd64 | 设置 `GOARCH=arm64` |
-| `cgo_files` 大于 0，或者有 `cgo_deps` | `CGO_ENABLED=0` 编不了 | 列为风险：需要在和容器 libc 一致的环境里编译（容器的 `libc` 一行会显示是 glibc 还是 musl） |
-| A 的 python3 小版本和容器的 `python3_version` 不同 | A 上的语法检查不完全可信 | 建议在 A 上装同版本的 Python 建 venv |
-| go.mod 要求的 Go 版本高于 A 上的 go | 编译会失败，或者要自动下载新的工具链 | 升级 A 上的 Go |
-| `replicas` 大于 1，或者 SELECTOR 能匹配到多个 Pod | 每个 Pod 都要替换 | deploy.sh 已经会逐个处理，在清单里提醒一句 |
-| `container_count` 大于 1 | kubectl exec 需要指定容器 | 设置 CONTAINER 变量 |
-| unit 里的 User= 不是 root | 新写入的文件要对这个用户可读、可执行 | 提醒检查文件权限 |
-| repo 里有 `*.service` 文件 | 可以和 Pod 内的 unit 对照 | ExecStart 或路径不一致时要指出来 |
-| repo 里已有 deploy.sh，或者已有 deploy skill（`.agents/skills/*-ops`、`deploy-*`，`.claude/skills/` 下同名） | 和生成的 skill 功能重复 | 指出差异。旧版生成的 `deploy-<服务名>` 在重新生成时会迁移成 `<服务名>-ops` |
-| AGENTS.md、CLAUDE.md 这类 Agent 指令文件里写了部署方式 | 可能和生成的运维 skill 冲突 | 在“风险”里指出，由用户决定要不要改。本插件不修改这些文件 |
-| A 不是 Linux（`probe_local.sh` 的 `os` 显示 Darwin、MINGW 等） | 本插件只支持 Linux，其他系统上的工具差异没有处理 | 列为 ⚠️（不阻塞生成，但不保证能跑通）：建议换到 Linux 机器，或者在 Linux 虚拟机 / WSL2 里运行 Agent |
-| repo 里找不到表名线索（`repo_table_refs: none`，没有 `sql_files`、`db_drivers`） | 本服务不涉及数据库 | `DB_TABLES` 写 `[]`，清单里写“本服务不涉及数据库”。生成的 skill 里不会有数据库内容 |
-| 库里有表名像本服务（例如带服务名前缀），但 repo 里没有引用 | 可能是废弃的表，也可能是别的服务的表 | 不放进 `DB_TABLES`，在提问里列出来让用户确认 |
-| `db_login: FAILED` 或 `my_cnf: MISSING` | 生成的 skill 用不了数据库命令 | ⚠️，给出第 4 节第 4 项的配置步骤；数据库字段照常写（表名可以从 repo 推断时），生成后用户配好即可使用 |
-| 账号没有 `INSERT` / `DELETE` / `DROP` 权限 | mock 和重置会失败，只读查询正常 | ⚠️，说明缺哪些权限，由用户找 DBA 处理 |
-| 其他服务的表有外键指向本服务的表（`fk:` 行） | 重置本服务的表会让对方的数据失去关联 | 列为风险 |
-| repo 里没有种子数据或 mock 的 SQL 文件 | `db-reset` 只能清空，`db-mock` 没有现成文件 | ⚠️，建议在 repo 里建 `db/seed.sql` 和 `db/mock/`（只写本服务的表） |
-| SSH 连接失败 | B 的部分全部无法探查 | 免密登录列为第一个 ⛔；B 的部分标 ❔，其余照常完成；`target.json` 的 `status` 写 `blocked` |
+| 本机已有 kubectl、`local_kubeconfig: exists` 且可连节点 | 本机可直接执行 kubectl | 两种方式均可行；默认仍推荐远程执行以减少配置，并告知可用 `KUBE_HOST= ./deploy.sh ...` 切回本地 kubectl |
+| Pod 的 `pid1` 不是 systemd | systemctl 方案失效；服务即 PID 1，重启会重建容器并丢失可写层改动 | 在清单开头明确说明并列为阻塞项；替代方案为代码挂载 hostPath / PVC 卷配合 `kubectl rollout restart`，或重建镜像 |
+| 部署路径挂载在 hostPath / PVC 卷 | 替换产物在 Pod 重建后依然保留 | 标注"持久"，也可直接写节点宿主机对应目录 |
+| 部署路径挂载在 `/` overlay | 改动位于容器可写层，Pod 重建后丢失 | 标注"临时"，提示 Pod 重建后重跑 `deploy.sh`，代码稳定后打入镜像 |
+| 容器缺少 `tar` | Python 目录同步失败 | 改用 `cat` 逐个文件流式写入，或更换含 tar 的基础镜像 |
+| 容器缺少 `sha256sum` | Go 上传校验失败 | 自动退回 `md5sum`，或跳过校验 |
+| 容器缺少 `sh` | 所有 `kubectl exec ... sh -c` 不可用 | 极少见，提示需调整部署方案 |
+| 节点或容器架构为 `aarch64` | Go 默认交叉编译产物为 `amd64` | 设置 `GOARCH=arm64` |
+| `cgo_files > 0` 或存在 `cgo_deps` | 无法以 `CGO_ENABLED=0` 静态编译 | 列为风险，提示在与容器 `libc` 一致的环境编译 |
+| 本机 python3 小版本与容器 `python3_version` 不一致 | 本地语法检查结果不完全可信 | 建议在本机用同版本 Python 建 `.venv` |
+| `go.mod` 要求版本高于本机 go | 编译失败或触发自动下载工具链 | 建议升级本机 Go |
+| `replicas > 1` 或 `SELECTOR` 命中多个 Pod | 需同步替换全部副本 | `deploy.sh` 会逐个处理，在清单中提醒 |
+| `container_count > 1` | `kubectl exec` 必须显式指定容器 | 填写 `CONTAINER` 字段 |
+| unit 中 `User=` 非 root | 新写入文件需对该用户可读可执行 | 提醒核对目标路径文件权限 |
+| repo 存在 `*.service` 文件 | 可与容器内 unit 对照 | `ExecStart` 或路径不一致时明确指出 |
+| repo 已有 `deploy.sh` 或已有运维 skill | 与新生成的 skill 功能重叠 | 说明差异；旧版 `deploy-<服务名>` 重新生成时会自动迁移为 `<服务名>-ops` |
+| `AGENTS.md` / `CLAUDE.md` 含部署说明 | 可能与生成的运维 skill 冲突 | 列入风险由用户决定，本插件不修改这些文件 |
+| 本机非 Linux，如 Darwin / MINGW | 本插件仅适配 Linux，未兼容其他系统工具差异 | 列为建议项，提醒换用 Linux、虚拟机或 WSL2，不阻塞生成 |
+| 无表名线索、`sql_files` 与 `db_drivers` | 本服务不涉及数据库 | `DB_TABLES` 写 `[]`，清单注明"本服务不涉及数据库"，生成物不含数据库命令 |
+| 库中有前缀相似但 repo 未引用的表 | 可能是废弃表或其他服务的表 | 不直接写入 `DB_TABLES`，列出请用户确认 |
+| `db_login: FAILED` 或 `my_cnf: MISSING` | 数据库命令暂时不可用 | 列为建议项并给出第 4 节第 4 项配置步骤；可推断的表名照常写入，配好即用 |
+| 账号缺 `INSERT` / `DELETE` / `DROP` 权限 | mock 与重置会失败，只读查询正常 | 列为建议项，写明缺失权限交 DBA 处理 |
+| 其他服务表存在外键指向本服务表 `fk:` | 清空本服务表会破坏对方关联数据 | 列入风险 |
+| repo 缺少种子数据或 mock SQL 文件 | `db-reset` 仅清空，`db-mock` 无现成文件 | 列为建议项，建议建立 `db/seed.sql` 和 `db/mock/`，内容仅限本服务的表 |
+| SSH 连接失败 | 无法探查节点与 Pod | 免密登录列为首条阻塞项，节点部分标为 `[未探查]`，其余照常输出，`status` 写 `blocked` |
 
-## 6. 验证步骤（放在清单末尾）
+## 6. 验证步骤
+
+以下验证命令附在清单末尾：
 
 ```bash
-ssh <B> hostname                         # 免密登录正常
-ssh <B> kubectl get nodes                # B 上 kubectl 免 sudo 可用
-zsh -c 'echo $PAGER; go version'         # 非交互 shell 能读到环境变量和 Go（按用户的 shell 调整）
+ssh <SSH_HOST> hostname                  # 验证免密登录
+ssh <SSH_HOST> kubectl get nodes         # 验证免 sudo 执行 kubectl
+zsh -c 'echo $PAGER; go version'         # 验证非交互 shell 环境变量与 Go，按实际 shell 调整
 D=.agents/skills/<服务名>-ops/scripts/deploy.sh
-$D status                                # 能找到 Pod，容器内的服务正常
-$D go && $D logs 50                      # 完整走一遍部署（Python 项目用 py）
-$D db-tables                             # 用到数据库时：能连上库，本服务的表都在
+$D status                                # 验证 Pod 匹配与容器内服务状态
+$D go && $D logs 50                      # 验证完整部署流程，Python 项目用 py
+$D db-tables                             # 涉及数据库时验证连接与表清单
 ```
