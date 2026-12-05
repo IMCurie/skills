@@ -47,7 +47,7 @@
 | `audited_at` | 是 | 诊断日期 `YYYY-MM-DD` | — |
 | `status` | 是 | `ready` 或 `blocked`，见第 4 节 | — |
 | `blockers` | 是 | 与清单 `[阻塞]` 项一一对应的阻塞摘要数组；`ready` 时为空数组 | 诊断清单 |
-| `SSH_HOST` | 是 | k3s 节点的 SSH 别名 | `probe_local.sh` 的 `hosts` 或用户输入 |
+| `SSH_HOST` | 是 | k3s 节点的 SSH 别名 | 用户指定，不从 `hosts` 推断 |
 | `B_NAME` | 否 | 节点面向用户的显示名，取 `probe_remote.sh` 输出的 `hostname` 原值如 `k3s-node-2`；仅在 SSH 不通时回退为 SSH 别名 | `probe_remote.sh` |
 | `NS`、`SELECTOR` | 是 | Pod 的 namespace 与 label selector，如 `app=myapp` | `probe_remote.sh` 的 Pod 列表 |
 | `CONTAINER` | 多容器时 | 容器名；单容器写空字符串 | `probe_pod.sh` 的 `container_count` |

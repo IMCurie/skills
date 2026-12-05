@@ -23,7 +23,7 @@ compatibility: 开发机和 k3s 节点均为 Linux。开发机需要 bash、ssh�
 
 最小探查仅采集生成必需的值，不做完整环境诊断：
 
-1. 从 `~/.ssh/config` 找到 k3s 节点别名 `<SSH_HOST>` 并测试免密登录：`ssh -o BatchMode=yes -o ConnectTimeout=5 <SSH_HOST> true`。连不上则停止并建议先跑 ops-doctor。
+1. k3s 节点别名 `<SSH_HOST>` 由用户指定，不从 `~/.ssh/config` 推断，因为其中可能配了多台主机。用户未指明时先提问，得到回答前不继续：Agent 有提问工具（如 Claude Code 的 `AskUserQuestion`）就用工具问，可把 `~/.ssh/config` 中的 Host 列为选项；没有就在回复中提问并结束本轮。随后测试免密登录：`ssh -o BatchMode=yes -o ConnectTimeout=5 <SSH_HOST> true`。连不上则停止并建议先跑 ops-doctor。
 2. 列出 Pod：`ssh <SSH_HOST> 'kubectl get pods -A --show-labels'`，按 repo 名、Go module 名或 `*.service` 文件名匹配目标 Pod；不确定时列出候选问用户。
 3. 不带服务名探查 Pod，获取运行中的服务及其 `ExecStart`：`ssh <SSH_HOST> "bash -s -- <ns> <pod>" < <skill-dir>/scripts/probe_pod.sh`。
 4. 从 repo 识别语言与入口：含 `go.mod` 为 Go，含 `package main` 的目录为 `GO_PKG`；Python 依据 `pyproject.toml` 或 `requirements.txt` 确定源码目录。

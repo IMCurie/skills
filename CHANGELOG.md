@@ -21,6 +21,12 @@
 
 ## remote-ops
 
+### 0.5.1（2026-12-05）
+
+- k3s 节点（B）的 SSH 地址改为只能由用户指定：`ops-doctor` 和 `ops-skill-gen` 不再从 `~/.ssh/config` 推断，因为分不清其中哪台是节点。用户未指明时，有提问工具（如 Claude Code 的 `AskUserQuestion`）就用工具问，把 config 中的别名列为选项；没有就在回复中提问并结束本轮，得到回答前不继续。
+- `ops-doctor` 的"需要用户提供的信息"只保留 B 的 SSH 地址；Pod、服务、容器、入口、库名和表均靠探查获得，仅在有多个候选或匹配不上时才问。
+- 交接文件 `SSH_HOST` 的来源改为"用户指定"；README 同步更新。
+
 ### 0.5.0（2026-12-05）
 
 - 不再兼容旧版：`ops-skill-gen` 不再迁移 0.2.0 及以前生成的 `deploy-<服务名>` skill，也不再读取旧交接路径 `.claude/remote-ops/target.json`；交接文件只认 `.remote-ops/target.json`。仍留有旧版 `deploy-<服务名>` 的 repo，需手动删除，避免和 `<服务名>-ops` 同时被触发。

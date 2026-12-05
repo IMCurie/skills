@@ -29,26 +29,23 @@ compatibility: 开发机和 k3s 节点均为 Linux。开发机需要 bash、ssh�
 - **先探查再提问**：仅询问无法自动探查的信息，并合并在一条消息中问完。
 - **未知即标未探查**：无法确认的项标为 `[未探查]` 并说明原因，绝不猜测。
 
-## 需要用户补充的信息
+## 需要用户提供的信息
 
-用户首次发起诊断时通常只给一句"检查一下部署环境"。先跑完第 1 步，再对照下表判断是否需要提问：
+| 信息 | 说明 |
+|---|---|
+| k3s 节点的 SSH 连接方式：SSH 别名，或 IP 与登录用户 | 必需，只能由用户指定 |
 
-| 信息 | 是否必需 | 自动探查方式 |
-|---|---|---|
-| k3s 节点 SSH 别名，或 IP 与登录用户 | 必需 | 从第 1 步输出的 `hosts` 和 `host[...]` 推断 |
-| 目标服务名或 Pod 名 | 可选 | 用 repo 名、Go module 名、`*.service` 文件名匹配 Pod 列表 |
-| namespace | 可选 | 同上 |
-| 容器名 | 多容器 Pod 时必需 | 读取 `probe_pod.sh` 的 `container_count` 和容器列表 |
-| 语言与入口 | 多 main 包时需确认 | 读取 `probe_local.sh` 的 `main_pkgs` 和 `entry_candidates` |
-| 本服务用到的数据库表 | 可选 | 第 4b 步对 repo 引用表名与库中实际表取交集，仅询问拿不准的表 |
+不要从 `~/.ssh/config` 推断节点：其中可能配了多台主机，无法判断哪台是 k3s 节点。用户发起诊断时未指明节点的，跑完第 1 步后立即提问，得到回答前不进入第 2 步，后续探查全部依赖这台节点。
 
-需要补充时，合并为一条简洁消息发问：
+**提问方式**：Agent 提供提问工具时（如 Claude Code 的 `AskUserQuestion`）用工具提问，把第 1 步 `hosts` 中的别名列为选项，并允许用户改填 IP 与登录用户。没有提问工具时直接在回复中提问，然后结束本轮等待回答：
 
 ```text
-为盘点从 dev-01 部署到 k3s 节点的环境，请确认：
-1. k3s 节点地址：SSH 别名，或 IP 与登录用户，例如 192.168.1.20 / ops
-2. 目标服务是哪一个：app/myapp-7d9f 的 myapp.service，还是 app/worker-5c2b 的 worker.service
+为盘点从 dev-01 部署到 k3s 节点的环境，请告诉我 k3s 节点的 SSH 连接方式：
+- SSH 别名（~/.ssh/config 中现有：b、gitlab、jump），或
+- IP 与登录用户，例如 192.168.1.20 / ops
 ```
+
+其余信息全部靠探查获得，不作为前置输入：语言与入口（第 1 步）、目标 Pod、服务与容器（第 4 步）、库名与本服务的表（第 4b 步）。仅当探查出多个候选或匹配不上时，才在对应步骤列出候选让用户选，提问方式同上。
 
 ## 进度清单
 
@@ -78,11 +75,11 @@ bash <skill-dir>/scripts/probe_local.sh
 
 若 repo 中已存在 `.remote-ops/target.json`，读取其 `audited_at` 与 `status`。本次诊断会覆盖该文件，并在清单中注明相对上次的变化。
 
-**完成标准**：已获取 repo 语言与入口，以及 k3s 节点的候选 SSH 别名，或已确认需向用户询问节点地址。
+**完成标准**：已获取 repo 语言与入口；用户未指明 k3s 节点时，已按"需要用户提供的信息"提问。
 
 ### 2. 确定 k3s 节点，测试 SSH 免密登录
 
-按顺序确定 `<SSH_HOST>`：用户提供 → 从第 1 步 `hosts` 推断 → 询问用户。随后测试连通性：
+`<SSH_HOST>` 取用户指定的节点，不自行选取 `hosts` 中的别名。随后测试连通性：
 
 ```bash
 ssh -o BatchMode=yes -o ConnectTimeout=5 <SSH_HOST> true
@@ -108,7 +105,7 @@ ssh <SSH_HOST> 'bash -s' < <skill-dir>/scripts/probe_remote.sh
 
 ### 4. 确定目标 Pod 与服务并探查
 
-用 Go module 名、main 包目录名、repo 目录名和 `*.service` 文件名匹配 Pod 名与 label。唯一匹配直接采用；多个候选或无匹配时按上述格式询问用户。
+用 Go module 名、main 包目录名、repo 目录名和 `*.service` 文件名匹配 Pod 名与 label。唯一匹配直接采用；多个候选或无匹配时列出候选询问用户，例如"app/myapp-7d9f 的 myapp.service，还是 app/worker-5c2b 的 worker.service"，提问方式见"需要用户提供的信息"。
 
 ```bash
 ssh <SSH_HOST> "bash -s -- <namespace> <pod> [服务名] [容器名]" < <skill-dir>/scripts/probe_pod.sh
