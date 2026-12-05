@@ -62,13 +62,17 @@ ssh <SSH_HOST> "bash -s -- <NS> <pod> <SERVICE> [CONTAINER]" < <skill-dir>/scrip
 
 ## 4. 交付
 
-用用户的语言，按这个结构回复：
+用用户的语言回复，照这个示例写，只有这几行；同一轮还跑了 ops-doctor 时，诊断摘要放在前面：
 
-```text
-已生成 .agents/skills/<服务名>-ops/
-另有链接：<链接位置，没有就省略这一行>
-- 目标：<B_NAME>，SSH 别名 <SSH_HOST> · <NS>/<SELECTOR> · <SERVICE> · <部署路径>，<持久 / 临时>
-- 自检：status → <结果>；api / → <HTTP 状态行，没配端口写“未配置端口”>；db-tables → <各表行数，没有数据库写“无”>
-- 怎么用：说“部署”（或只输入 <服务名>-ops）就部署当前工作区，包括未提交和未跟踪的改动；“部署 xx 分支”部署该分支的最新提交；也可以说“回滚”“看看最近的报错”“调一下 /xxx 接口”“查一下为什么 xx”。
-- 建议：把 .remote-ops/ 和 dist/ 加进 .gitignore
+```markdown
+**已生成** `.agents/skills/myapp-ops/` — 只读自检 2/2 通过，已链接到 `.claude/skills/`。
+
+- 目标：k3s-node-2（ssh `b`）· `app` / `app=myapp` · `myapp.service` · `/usr/local/bin/myapp`，临时路径
+- 自检：`status` → 2 个副本 active，NRestarts 0 · `api /` → `HTTP/1.1 200 OK` · `db-tables` → 不涉及数据库
+
+**怎么用**：说“部署”（或只输入 myapp-ops）部署当前工作区，含未提交和未跟踪的改动；“部署 xx 分支”部署该分支最新提交；也可以说“回滚”“看看最近的报错”“调一下 /xxx 接口”“查一下为什么 xx”。
+
+**建议**：把 `.remote-ops/` 和 `dist/` 加进 .gitignore；部署路径是临时的，Pod 重建后线上会回到镜像版本，需要重新部署。
 ```
+
+没有链接时去掉“已链接到…”；部署路径持久时去掉建议里的第二句。

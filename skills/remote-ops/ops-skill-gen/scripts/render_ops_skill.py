@@ -175,7 +175,7 @@ def set_db_values(v):
 | `D db-reset` | 清空本服务的表并导入种子数据 |
 | `D db-restore [快照]` | 恢复快照，默认最近一次 |
 
-写命令只能写本服务的表，执行前自动快照，`D db-restore` 可撤销。用法细节和数据异常的排查见 `references/db.md`。
+写命令只能写本服务的表，执行前自动快照，`D db-restore` 可撤销。写完向用户汇报：每张表的行数（前 → 后）、快照名、撤销命令。用法细节和数据异常的排查见 `references/db.md`。
 """
 
 
