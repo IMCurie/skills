@@ -17,18 +17,24 @@
 ```markdown
 **阻塞** — dev-01 → k3s-node-2 还差 1 步：ops 用户不能免 sudo 执行 kubectl。完整清单已写入 `.remote-ops/audit.md`。
 
+目标：k3s-node-2（ssh `b`，192.168.107.2）· `app` / `app=myapp`，2 个副本 · `myapp.service` · Go，部署到 `/usr/local/bin/myapp`（overlay，临时）
+
 **[阻塞] 在 k3s-node-2 的 ~/.bashrc 第 1 行导出 KUBECONFIG**
 k3s 的 kubectl 没设 `KUBECONFIG` 时只读 root 专用的 `/etc/rancher/k3s/k3s.yaml`，报 permission denied；`~/.kube/config` 已就绪，只是没有导出。必须写在第 1 行，因为 Ubuntu 默认的 `.bashrc` 在非交互 shell 下会提前 return。
 
     ssh b 'grep -q KUBECONFIG ~/.bashrc || sed -i "1i export KUBECONFIG=\$HOME/.kube/config  # remote-ops" ~/.bashrc'
     ssh b 'kubectl get nodes'    # 预期：k3s-node-2   Ready
 
-另有 4 条建议，不影响部署，见清单第 2 节：部署路径在 overlay 上 · 版本号没有注入 · 双副本 · k3s 不受 systemd 管理。
+建议（不影响部署，验证命令见清单第 2 节）：
+- 部署路径在 overlay 上，Pod 重建后会回到镜像版本：重建后重新部署，代码稳定后打进镜像
+- 日志里的版本号是 `image`，部署后无法确认替换成功：构建时加 `-ldflags "-X main.version=<git hash>"`
+- 副本数 2，发布期间两个副本可能短暂不一致：部署后确认两个副本输出同一版本号
+- k3s 不受 systemd 管理，节点重启后可能不会自动恢复：重启后执行 `ssh b 'pgrep -af "k3s server"'`
 
 下一步：执行上面的修复，然后说“重新检查部署环境”。
 ```
 
-结论为 `**就绪**` 时，阻塞项一段换成“目标”一行（节点、Pod、服务、部署路径），下一步写“对 Agent 说‘为这个 repo 生成运维 skill’”。
+“目标”一行始终保留，方便用户确认诊断找对了 Pod 和服务。结论为 `**就绪**` 时去掉阻塞项一段，下一步写“对 Agent 说‘为这个 repo 生成运维 skill’”。
 
 ## 清单：写入 .remote-ops/audit.md
 
@@ -52,7 +58,9 @@ k3s 的 kubectl 没设 `KUBECONFIG` 时只读 root 专用的 `/etc/rancher/k3s/k
 
 按收益排序，只列本次确实探查到的，如部署路径在 overlay 上、cgo、多副本、unit 的 `User=` 非 root。
 
-- **#2 [建议] {要做的动作}** — {不做的影响}：`{命令或做法}`
+**#2 [建议] {要做的动作}** — {不做的影响}
+- 修复：`{命令}` 或 {做法}
+- 验证：`{命令}` → 预期 {输出}
 
 ## 3. 现状
 
