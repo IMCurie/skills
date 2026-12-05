@@ -24,27 +24,48 @@
 
 ## 2. 本机 CLI 基线
 
-| 工具 | 级别 | 要求与说明 |
+按对 Agent 闭环（改代码 → 本地检查 → 编译、上传、重启 → 看日志、调接口）的作用分三档。只推荐能让闭环跑通或少跑远程往返的工具。
+
+### 2.1 必需：缺失即 `[阻塞]`
+
+生成器和生成的 `deploy.sh` 在本机实际调用这些工具，缺一项闭环就跑不通。
+
+| 工具 | 适用 | 用途与要求 |
 |---|---|---|
-| ssh / openssh-client | 必需 | 需支持 `ssh -G`，即 OpenSSH 6.8 及以上 |
-| bash | 必需 | `deploy.sh` 为 bash 脚本 |
-| git | 必需 | 使用 commit hash 作为版本号 |
-| tar、sha256sum | 必需 | 包含在 coreutils 与 tar 中，通常已预装 |
-| go | Go repo 必需 | 版本不低于 `go.mod` 的 `go` 指令；存在 `toolchain` 指令时以其为准 |
-| python3 | Python repo 必需 | 小版本尽量与容器内一致 |
-| jq | 建议 | 在本机解析 `ssh <SSH_HOST> kubectl ... -o json` 输出 |
-| ruff | Python repo 建议 | 可发现未定义变量、错误 import 等 `compileall` 无法检测的问题 |
+| ssh | 全部 | 所有远程操作经 `ssh <SSH_HOST> kubectl ...`；需支持 `ssh -G`，即 OpenSSH 6.8 及以上 |
+| bash | 全部 | `deploy.sh` 为 bash 脚本 |
+| git | 全部 | commit hash 作为版本号 |
+| python3 | 全部 | 运行 ops-skill-gen 的生成脚本；Python repo 还用于本地语法检查，小版本尽量与容器一致 |
+| go | Go repo | 本机交叉编译；版本不低于 `go.mod` 的 `go` 指令，有 `toolchain` 指令时以其为准 |
+| sha256sum | Go repo，容器有 sha256sum 时 | 上传前在本机计算校验值；容器只有 md5sum 时改为本机需要 md5sum。两者均属 coreutils，通常已预装 |
+| tar | Python repo | 打包源码流式推入容器 |
 
-**无需安装**：kubectl（默认远程执行方案用不到）、docker、helm、rsync、k9s、sshpass、tig、ncdu、delta、duf、httpie。Agent 需要非交互、纯文本或 JSON 输出、执行即退出的命令；交互式 TUI 会阻塞执行，sshpass 会将密码暴露在命令行中，应使用 SSH 密钥替代。
+### 2.2 提效：缺失记为 `[建议]`
 
-Debian / Ubuntu 安装命令，其他发行版按探查到的包管理器调整：
+| 工具 | 适用 | 如何提效 |
+|---|---|---|
+| golangci-lint | Go repo | 生成的 `CHECK_CMD` 检测到即用它替代 `go vet`，在本地拦下更多问题，少跑一趟部署；已内含 staticcheck |
+| ruff | Python repo | `CHECK_CMD` 检测到即运行，可发现未定义变量、错误 import 等 `compileall` 无法检测的问题 |
+| uv | Python repo | 快速安装与容器同小版本的 Python 并建 `.venv` |
+| rg（ripgrep） | 全部 | Agent 频繁搜索代码，rg 比 grep 快且默认忽略 `.gitignore` 中的文件；Claude Code 自带，其他 Agent 依赖系统安装 |
+
+收益最大的提效项不是工具，而是 SSH 连接复用（第 3.1 节的 `ControlMaster`）：一次部署要发起十余次 ssh，复用后省去每次握手。本机未配置时，在清单中排在建议项首位。
+
+### 2.3 无需推荐
+
+kubectl（默认远程执行方案用不到）、jq、curl、docker、helm、rsync、dlv、k9s、sshpass 等。`deploy.sh` 不调用它们，`api` 子命令在节点或容器内发请求，本机无需 curl。Agent 需要非交互、纯文本或 JSON 输出、执行即退出的命令：交互式 TUI 会阻塞执行，sshpass 会将密码暴露在命令行中，应使用 SSH 密钥替代。用户已安装的工具无需建议卸载。
+
+### 2.4 安装命令
+
+Debian / Ubuntu，其他发行版按探查到的包管理器调整：
 
 ```bash
-sudo apt install -y openssh-client git jq python3 python3-venv tar
+sudo apt install -y openssh-client git python3 tar ripgrep
 ```
 
 - Go：从 go.dev/dl 下载对应版本，解压至 `/usr/local/go`。
-- ruff：`python3 -m venv .venv && .venv/bin/pip install ruff`。
+- golangci-lint：`curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh | sh -s -- -b "$(go env GOPATH)/bin"`。
+- uv：`curl -LsSf https://astral.sh/uv/install.sh | sh`；同版本 Python 与 ruff：`uv venv --python <容器小版本> && uv pip install ruff`，再将 `.venv/bin` 加入 `PATH` 或执行前 `source .venv/bin/activate`。
 - zsh 用户安装新工具后执行一次 `rehash`，刷新命令缓存。
 
 ## 3. 本机配置基线
@@ -71,9 +92,9 @@ Host b
 关键选项说明：
 
 - `BatchMode yes`：需要交互输入时直接报错退出，避免弹出提示卡死 Agent。
-- `ControlMaster` 与 `ControlPersist`：复用 SSH 连接，消除频繁执行远程 kubectl 的重复握手开销。
+- `ControlMaster` 与 `ControlPersist`：复用 SSH 连接，消除频繁执行远程 kubectl 的重复握手开销，是本机最重要的提效配置。
 
-用 `ssh -G <别名>` 核对生效配置，探查脚本的 `host[...]` 行即来自该命令。
+用 `ssh -G <别名>` 核对生效配置，探查脚本的 `host[<SSH_HOST>]` 行即来自该命令；行尾注明"~/.ssh/config 中没有这个 Host"时，说明尚未为节点配置别名。
 
 建立免密登录的参考命令：
 
@@ -95,7 +116,7 @@ Go 项目需将 `/usr/local/go/bin` 与 `$HOME/go/bin` 加入 `PATH`。
 写入位置按用户 shell 区分：
 
 - **zsh**：写入 `~/.zshenv`。Agent 通常以非交互方式执行 `zsh -c`，不会读取 `~/.zshrc`，但每次都会读取 `~/.zshenv`。探查脚本中"从零启动的非交互 zsh"一节即反映仅靠 `~/.zshenv` 生效的结果。
-- **bash**：非交互 bash 不读取 `~/.bashrc`。可将变量配置在 Agent 环境变量中，或写在 `~/.bashrc` 顶部 Ubuntu 默认的 `case $- in *i*) ;; *) return;; esac` 之前。
+- **bash**：`bash -c` 不读取任何启动文件；`bash -lc` 读取 `~/.bash_profile` 或 `~/.profile`，Ubuntu 的 `~/.profile` 会再 source `~/.bashrc`，但 `~/.bashrc` 开头的 `case $- in *i*) ;; *) return;; esac` 会让它立刻返回。因此变量写在 `~/.bashrc` 顶部该 `case` 之前，交互 shell、ssh 与 `bash -lc` 都能读到；也可配置在 Agent 自身的环境变量中。探查脚本中"从零启动的非交互 bash 登录 shell"一节即反映 `bash -lc` 能读到的结果。
 
 **zsh 通配符注意点**：zsh 会在本机提前展开远程命令里的 `*` 和 `[ ]`，匹配失败直接报 `no matches found`，导致命令发不到节点。整条远程命令必须用单引号包裹；生成的运维 skill 已内置该规则，无需写入其他 Agent 指令文件。
 
@@ -106,7 +127,7 @@ Go 项目需将 `/usr/local/go/bin` 与 `$HOME/go/bin` 加入 `PATH`。
 
 ### 3.4 Python
 
-在本机建立与容器同小版本的 `.venv` 用于语法检查和运行 ruff；版本不一致时可用 uv 或 pyenv 安装对应版本。
+在本机建立与容器同小版本的 `.venv` 用于语法检查和运行 ruff；版本不一致时用 uv 安装对应版本，命令见第 2.4 节。
 
 ## 4. k3s 节点配置基线
 

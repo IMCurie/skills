@@ -65,13 +65,13 @@ compatibility: 开发机和 k3s 节点均为 Linux。开发机需要 bash、ssh�
 
 ### 1. 探查本机与 repo
 
-在 repo 根目录执行：
+在 repo 根目录执行，用户已指明节点时带上 `<SSH_HOST>`，以便同时输出该节点的 SSH 生效配置：
 
 ```bash
-bash <skill-dir>/scripts/probe_local.sh
+bash <skill-dir>/scripts/probe_local.sh [<SSH_HOST>]
 ```
 
-重点提取本机 `hostname`、系统与 shell、非交互 shell 环境变量、工具版本、`~/.ssh/config` 候选 Host、repo 语言与入口，以及已有的 unit/部署配置和数据库线索。
+重点提取本机 `hostname`、系统与 shell、非交互 shell 环境变量、工具版本、`~/.ssh/config` 的 Host 列表、repo 语言与入口，以及已有的 unit/部署配置和数据库线索。
 
 若 repo 中已存在 `.remote-ops/target.json`，读取其 `audited_at` 与 `status`。本次诊断会覆盖该文件，并在清单中注明相对上次的变化。
 
@@ -79,7 +79,13 @@ bash <skill-dir>/scripts/probe_local.sh
 
 ### 2. 确定 k3s 节点，测试 SSH 免密登录
 
-`<SSH_HOST>` 取用户指定的节点，不自行选取 `hosts` 中的别名。随后测试连通性：
+`<SSH_HOST>` 取用户指定的节点，不自行选取 `hosts` 中的别名。第 1 步未带 `<SSH_HOST>` 时，先补查它的 SSH 生效配置：
+
+```bash
+bash <skill-dir>/scripts/probe_local.sh --ssh-only <SSH_HOST>
+```
+
+随后测试连通性：
 
 ```bash
 ssh -o BatchMode=yes -o ConnectTimeout=5 <SSH_HOST> true
@@ -145,7 +151,7 @@ ssh <SSH_HOST> "bash -s -- <namespace> <pod> [服务名] [容器名]" < <skill-d
 - **命令填入真实值**：每个 `[阻塞]` 与 `[建议]` 项均给出可直接复制执行的修复命令与验证命令。
 - **只推荐非交互工具**：交互式 TUI 会阻塞 Agent，不予推荐；用户已安装的工具无需建议卸载。
 - **环境变量写入非交互 shell 可读文件**：用户使用 zsh 时写入 `~/.zshenv`，原因见 `references/recommended.md` 第 3.2 节，清单中一句话说明即可。
-- **区分阻塞与建议**：导致部署无法跑通的标为 `[阻塞]`，包括免密登录失败、kubectl 无免 sudo 权限、PID 1 非 systemd、找不到 Pod 或服务；其余均标为 `[建议]`。
+- **区分阻塞与建议**：导致部署无法跑通的标为 `[阻塞]`，包括本机缺少 `references/recommended.md` 第 2.1 节的必需工具、免密登录失败、kubectl 无免 sudo 权限、PID 1 非 systemd、找不到 Pod 或服务；其余均标为 `[建议]`。
 
 **完成标准**：清单中全部使用具体主机名；模板每节均有内容，无内容写"无"；每个 `[阻塞]` 与 `[建议]` 项均附修复命令与验证命令；无任何残留 `{…}` 或 `<…>` 占位符。
 

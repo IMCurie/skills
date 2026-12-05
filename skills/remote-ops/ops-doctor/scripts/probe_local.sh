@@ -1,11 +1,55 @@
 #!/usr/bin/env bash
-# 只读探查 A 本机和当前 repo。用法：在 repo 根目录执行 bash probe_local.sh
-# 输出简短的 key: value 行，便于 Agent 阅读。不输出任何密钥或配置文件内容。
+# 只读探查 A 本机和当前 repo。输出简短的 key: value 行，便于 Agent 阅读。不输出任何密钥或配置文件内容。
+# 用法（在 repo 根目录执行）：
+#   bash probe_local.sh [SSH_HOST]             完整探查；给出 SSH_HOST 时附带该节点的 SSH 生效配置
+#   bash probe_local.sh --ssh-only SSH_HOST    只输出 SSH 一节，用于用户指定节点之后补查
 set -u
 export LC_ALL=C
 
+SSH_ONLY=0
+[ "${1:-}" = "--ssh-only" ] && { SSH_ONLY=1; shift; }
+SSH_TARGET=${1:-}
+
 sec() { printf '\n## %s\n' "$1"; }
 kv()  { printf '%s: %s\n' "$1" "$2"; }
+
+# ---------- SSH ----------
+# 只列出 ~/.ssh/config 里的别名供用户指认；哪台是 k3s 节点由用户指定，这里不推断
+ssh_section() {
+  sec "SSH"
+  local cfg="$HOME/.ssh/config" hosts="" out
+  if [ -f "$cfg" ]; then
+    kv ssh_config "exists"
+    hosts=$(awk 'tolower($1)=="host"{for(i=2;i<=NF;i++) if($i !~ /[*?!]/) print $i}' "$cfg" | sort -u)
+    kv host_count "$(printf '%s\n' "$hosts" | grep -c .)"
+    kv hosts "$(echo $(printf '%s\n' "$hosts" | head -50))"
+  else
+    kv ssh_config "MISSING"
+  fi
+  if [ -n "$SSH_TARGET" ]; then
+    local keys='hostname|user|port|batchmode|controlmaster|controlpath|controlpersist|serveraliveinterval|stricthostkeychecking|identityfile'
+    if command -v ssh >/dev/null 2>&1; then
+      # ssh -G 输出合并了所有匹配块（含 Include）和默认值之后的最终配置，不发起连接
+      out=$(ssh -G "$SSH_TARGET" 2>/dev/null | awk -v k="^($keys)$" '$1 ~ k {printf "%s=%s ", $1, $2}')
+    elif [ -f "$cfg" ]; then
+      # 没有 ssh 时退而求其次：只读该 Host 块里显式写的项
+      out=$(awk -v h="$SSH_TARGET" -v k="^($keys)$" 'tolower($1)=="host"{inb=0; for(i=2;i<=NF;i++) if($i==h) inb=1; next}
+             inb && tolower($1) ~ k {printf "%s=%s ", tolower($1), $2}' "$cfg")" (仅 Host 块内显式配置)"
+    else
+      out="无法解析：没有 ssh 也没有 ~/.ssh/config"
+    fi
+    printf '%s\n' "${hosts:-}" | grep -qxF "$SSH_TARGET" || out="$out(~/.ssh/config 中没有这个 Host，以上多为默认值)"
+    kv "host[$SSH_TARGET]" "$out"
+  fi
+  kv pubkeys "$(cd "$HOME/.ssh" 2>/dev/null && ls *.pub 2>/dev/null | tr '\n' ' ')"
+  kv local_kubeconfig "$([ -f "$HOME/.kube/config" ] && echo exists || echo MISSING)"
+}
+
+if [ "$SSH_ONLY" = 1 ]; then
+  [ -n "$SSH_TARGET" ] || { echo "用法: bash probe_local.sh --ssh-only SSH_HOST" >&2; exit 2; }
+  ssh_section
+  exit 0
+fi
 
 # ---------- A 系统 ----------
 sec "本机系统"
@@ -19,13 +63,14 @@ for f in "$HOME/.zshenv" "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$
 done
 
 # ---------- A 工具 ----------
+# 分档见 references/recommended.md 第 2 节：必需（deploy.sh 和生成器实际调用）、提效建议、仅供判断规则使用
 sec "本机工具"
-for t in ssh bash zsh git go python3 jq ruff tar sha256sum timeout curl kubectl docker rsync make; do
+for t in ssh bash git python3 go tar sha256sum md5sum rg golangci-lint ruff uv jq kubectl; do
   p=$(command -v "$t" 2>/dev/null) || { kv "$t" "MISSING"; continue; }
   case $t in
     go)      v=$(go version 2>&1) ;;
     ssh)     v=$(ssh -V 2>&1) ;;
-    kubectl) v=$(timeout 5 kubectl version --client 2>&1 | head -1) ;;
+    kubectl) v=$(kubectl version --client 2>&1 | head -1) ;;   # --client 不连集群，不会卡住
     *)       v=$("$t" --version 2>&1 | head -1) ;;
   esac
   kv "$t" "$p | $(printf '%s' "$v" | cut -c1-80)"
@@ -41,36 +86,22 @@ fi
 # ---------- 环境变量 ----------
 sec "当前进程的环境变量（Agent 实际看到的）"
 for k in PAGER GIT_PAGER SYSTEMD_PAGER KUBECONFIG; do kv "$k" "${!k-<unset>}"; done
-if command -v zsh >/dev/null 2>&1; then
-  sec "从零启动的非交互 zsh（只读 ~/.zshenv）"
-  env -i HOME="$HOME" USER="$(id -un)" PATH=/usr/local/bin:/usr/bin:/bin zsh -c \
-    'echo "PAGER=${PAGER-<unset>}"; echo "GIT_PAGER=${GIT_PAGER-<unset>}"; echo "go=$(command -v go || echo MISSING)"' 2>&1 | head -5
-fi
+# 按登录 shell 模拟一个全新启动的非交互 shell，看只靠启动文件能拿到什么（新开的 Agent 会话即如此）
+show_env='echo "PAGER=${PAGER-<unset>}"; echo "GIT_PAGER=${GIT_PAGER-<unset>}"; echo "go=$(command -v go || echo MISSING)"'
+fresh() { env -i HOME="$HOME" USER="$(id -un)" PATH=/usr/local/bin:/usr/bin:/bin "$@" 2>&1 | head -5; }
+case "$(basename "${SHELL:-}")" in
+  zsh)
+    sec "从零启动的非交互 zsh（zsh -c，只读 ~/.zshenv）"
+    fresh zsh -c "$show_env" ;;
+  bash)
+    sec "从零启动的非交互 bash 登录 shell（bash -lc，读 ~/.bash_profile 或 ~/.profile）"
+    fresh bash -lc "$show_env" ;;
+  *)
+    sec "非交互 shell"
+    kv skipped "登录 shell 不是 zsh 或 bash，未模拟" ;;
+esac
 
-# ---------- SSH ----------
-sec "SSH"
-cfg="$HOME/.ssh/config"
-if [ -f "$cfg" ]; then
-  kv ssh_config "exists"
-  hosts=$(awk 'tolower($1)=="host"{for(i=2;i<=NF;i++) if($i !~ /[*?!]/) print $i}' "$cfg" | sort -u | head -10)
-  kv hosts "$(echo $hosts)"
-  keys='hostname|user|port|batchmode|controlmaster|controlpersist|serveraliveinterval|stricthostkeychecking|identityfile'
-  for h in $hosts; do
-    if command -v ssh >/dev/null 2>&1; then
-      # ssh -G 输出合并了所有匹配块和默认值之后的最终配置
-      out=$(ssh -G "$h" 2>/dev/null | awk -v k="^($keys)$" '$1 ~ k {printf "%s=%s ", $1, $2}')
-    else
-      # 没有 ssh 时退而求其次：只读该 Host 块里显式写的项
-      out=$(awk -v h="$h" -v k="^($keys)$" 'tolower($1)=="host"{inb=0; for(i=2;i<=NF;i++) if($i==h) inb=1; next}
-             inb && tolower($1) ~ k {printf "%s=%s ", tolower($1), $2}' "$cfg")" (仅 Host 块内显式配置)"
-    fi
-    kv "host[$h]" "$out"
-  done
-else
-  kv ssh_config "MISSING"
-fi
-kv pubkeys "$(cd "$HOME/.ssh" 2>/dev/null && ls *.pub 2>/dev/null | tr '\n' ' ')"
-kv local_kubeconfig "$([ -f "$HOME/.kube/config" ] && echo exists || echo MISSING)"
+ssh_section
 
 # ---------- Repo ----------
 sec "Repo"
@@ -96,6 +127,7 @@ if [ -f go.mod ]; then
   kv toolchain "$(awk '/^toolchain/{print $2; exit}' go.mod)"
   gofiles=$(printf '%s\n' "$FILES" | grep '\.go$' | grep -v '_test\.go$')
   kv main_pkgs "$(printf '%s\n' "$gofiles" | xargs -r grep -l '^package main' 2>/dev/null | xargs -r -n1 dirname | sort -u | head -10 | tr '\n' ' ')"
+  kv golangci_config "$(ls .golangci.yml .golangci.yaml .golangci.toml .golangci.json 2>/dev/null | head -1)"
   kv cgo_files "$(printf '%s\n' "$gofiles" | xargs -r grep -l '^import "C"' 2>/dev/null | wc -l)"
   grep -qE 'mattn/go-sqlite3|confluent-kafka-go' go.mod && kv cgo_deps "$(grep -oE 'mattn/go-sqlite3|confluent-kafka-go' go.mod | sort -u | tr '\n' ' ')"
 fi
