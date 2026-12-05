@@ -1,35 +1,18 @@
 ---
 name: ops-skill-gen
-description: 为当前 repo 生成或更新项目专用的 k3s systemd 运维 skill，将目标节点、Pod、服务路径、端口和本服务 MySQL 表固化到 .agents/skills/ 下的服务专属目录。读取 ops-doctor 产出的交接文件，生成前校验目标并在生成后执行只读自检。适用于首次生成部署与排查 skill、目标环境变更后重新生成，或将旧版 deploy- 前缀 skill 迁移到新版时。
+description: 为当前 repo 生成或更新 k3s systemd 项目的专用运维 skill（部署、排查、MySQL 表操作）。适用于首次生成运维 skill、目标环境或数据库变更后重新生成，或将旧版 deploy- 前缀 skill 迁移到新版时。
 compatibility: 开发机和 k3s 节点均为 Linux。开发机需要 bash、ssh、git、python3，Go 项目另需 Go；节点登录用户需免 sudo 执行 kubectl。
 ---
 
 # 生成项目专用运维 skill
 
-将目标环境的真实配置固化为 repo 内的专用运维 skill `.agents/skills/<服务名>-ops/`，统一承载部署与排查操作，供 Codex、Cursor、Claude Code 等 Coding Agent 直接调用。
+将目标环境的真实配置固化为 repo 内的专用运维 skill `.agents/skills/<服务名>-ops/`，供 Coding Agent 直接调用。
 
-生成物结构如下，不包含也不修改 `AGENTS.md` 或 `CLAUDE.md`：
-
-- `SKILL.md`：目标环境表、子命令速查、部署与失败处理流程、排查入口与安全规则。
-- `references/debug.md`：按现象分类的排查步骤、`api` 子命令用法及 kubectl 退路，排查时按需读取。
-- `references/db.md`：仅在存在 `DB_TABLES` 时生成，涵盖只读查询、mock、重置、快照与安全检查。
-- `scripts/deploy.sh`：预填目标参数的部署与只读诊断脚本。
-
-`<skill-dir>` 指本文件所在目录。对用户汇报时使用具体主机名：本机称"本机"或其 hostname，k3s 节点使用交接文件中的 `B_NAME`，缺失时回退为 `SSH_HOST`。生成的 skill 会提交到 git 供团队共用，因此模板内固定称开发机为"本机"、节点为 `B_NAME`。
-
-## 进度清单
-
-```markdown
-- [ ] 1. 读取交接文件，获取目标信息
-- [ ] 2. 现场校验目标仍然成立
-- [ ] 3. 渲染生成，已有旧版时先看差异
-- [ ] 4. 只读自检：deploy.sh status
-- [ ] 5. 向用户交付
-```
+`<skill-dir>` 指本文件所在目录。对用户汇报时使用具体主机名：本机称"本机"或其 hostname，k3s 节点使用交接文件中的 `B_NAME`，缺失时回退为 `SSH_HOST`。
 
 ## 1. 读取交接文件，获取目标信息
 
-交接文件默认位于 `.remote-ops/target.json`，同时兼容旧路径 `.claude/remote-ops/target.json`。字段与 `status` 规则见 `references/handoff.md`。
+交接文件默认位于 `.remote-ops/target.json`，同时兼容旧路径 `.claude/remote-ops/target.json`。无交接文件走最小探查，或需要核对字段定义与必填项时，读取 `references/handoff.md`。
 
 | 情况 | 处理方式 |
 |---|---|
@@ -73,27 +56,23 @@ ssh <SSH_HOST> "bash -s -- <NS> <pod> <SERVICE> [CONTAINER]" < <skill-dir>/scrip
 
 ## 3. 渲染生成
 
-若 `.agents/skills/` 或 `.claude/skills/` 下已存在 `<服务名>-ops` 或旧版 `deploy-<服务名>`，先对比差异：
+若 `.agents/skills/` 或 `.claude/skills/` 下已存在 `<服务名>-ops` 或旧版 `deploy-<服务名>`，先对比差异并展示给用户，获得同意后再加 `--force` 写入（无生成标记的手写同名目录不会被删除，交由用户决定）：
 
 ```bash
 python3 <skill-dir>/scripts/render_ops_skill.py --repo . [--set K=V ...] --diff
 ```
 
-将差异展示给用户，获得同意后再加 `--force` 写入。不存在旧版时直接生成：
+不存在旧版或用户同意覆盖后执行生成：
 
 ```bash
-python3 <skill-dir>/scripts/render_ops_skill.py --repo . [--set K=V ...] [--link <DIR> ...]
+python3 <skill-dir>/scripts/render_ops_skill.py --repo . [--set K=V ...] [--link <DIR> ...] [--force]
 ```
 
-关键选项与行为：
+关键选项与交付注意事项：
 
-- **自动定位交接文件**：未传 `--from` 时依次查找 `.remote-ops/target.json` 与 `.claude/remote-ops/target.json`；`status` 非 `ready` 时脚本直接报错退出。
-- **`--link`**：供读取专属目录的 Agent 发现该 skill。当前 Agent 是 Claude Code，或 repo 已有 `.claude/skills/` 时，附加 `--link .claude/skills`；用户要求适配其他 Agent 时按需添加如 `--link .gemini/skills`。链接采用相对路径，克隆后依然有效。
-- **旧版迁移**：检测到旧版 `deploy-<服务名>` 时脚本会报冲突。展示差异并经用户同意后加 `--force`，脚本会清理旧目录及指向它的链接再生成 `<服务名>-ops`，避免新旧冲突。无生成标记的手写同名目录不会被删除，交由用户决定。
-- **`CHECK_CMD`**：部署前本地检查命令，默认为 `go vet` 加 `go test`，或 `compileall` 加自动检测的 `ruff`。若 Makefile 已有 test/lint 目标，用 `--set CHECK_CMD="make test"` 替换。
-- **工具降级提示**：容器缺少 `sha256sum` 或 `tar` 时，脚本自动切换为 `md5sum` 校验或逐文件写入并输出说明，交付时如实转告用户。
-
-脚本在缺少必填项、残留占位符或 `deploy.sh` 语法错误时会中止且不写出半成品；按报错补齐参数重跑即可。
+- **`--link`**：供读取专属目录的 Agent 发现该 skill。当前 Agent 是 Claude Code，或 repo 已有 `.claude/skills/` 时，附加 `--link .claude/skills`；用户要求适配其他 Agent 时按需添加如 `--link .gemini/skills`。
+- **`CHECK_CMD`**：若 Makefile 已有 test/lint 目标，用 `--set CHECK_CMD="make test"` 替换默认本地检查命令。
+- **工具降级提示**：脚本输出缺少 `sha256sum` 或 `tar` 的降级说明时，交付时如实转告用户。
 
 **完成标准**：渲染脚本正常退出，`.agents/skills/<服务名>-ops/` 已生成且无报错。
 
@@ -110,9 +89,9 @@ $D db-tables    # 仅在配置了 DB_TABLES 时执行
 - `api /` 收到任意 HTTP 响应即说明端口正确；连不上时核对 `service_listen_ports`。
 - `db-tables` 列出各表行数即说明数据库登录与表名无误。
 
-自检失败时读取报错，回到第 2 步修正对应参数，重新生成并自检直至通过。真正的线上部署 `deploy.sh go` 或 `deploy.sh py` 会重启服务，留待用户自行决定何时执行。
+自检失败时读取报错，回到第 2 步修正对应参数，重新生成并自检直至通过。
 
-**完成标准**：上述适用的只读自检命令全部通过，且未执行任何线上变更命令。
+**完成标准**：上述适用的只读自检命令全部通过；未执行 `deploy.sh go` / `deploy.sh py` 等线上变更命令，留待用户决定何时部署。
 
 ## 5. 向用户交付
 

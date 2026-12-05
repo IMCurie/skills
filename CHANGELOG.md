@@ -21,6 +21,10 @@
 
 ## remote-ops
 
+### 0.4.2（2026-12-05）
+
+- 精简 `ops-skill-gen/SKILL.md`：压缩 frontmatter `description` 常驻长度并补齐数据库变更触发分支，移除冗余的生成物结构说明、否定提示与进度清单，锐化 `references/handoff.md` 读取条件，合并第 3 步旧版迁移与第 4 步只读自检护栏。
+
 ### 0.4.1（2026-12-05）
 
 - 润色 `ops-doctor`、`ops-skill-gen` 及其参考文档、生成模板的表述，去除大量括号插话、冗余文件索引与 `A`/`B` 内部代称。
