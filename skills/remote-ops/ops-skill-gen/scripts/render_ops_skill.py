@@ -123,6 +123,7 @@ def build_values(handoff, pairs, repo):
     if lang == "go":
         v["TARGET_PATH"] = v["REMOTE_BIN"]
         v["TARGET_DESC"] = f"Go 二进制 `{v['REMOTE_BIN']}`，本机编译 `{v['GO_PKG']}`，GOARCH={v['GOARCH']}"
+        v["DEPLOY_SCOPE"] = "按工作区编译，未提交的修改和未跟踪的 `.go` 文件都会编译进去"
         # 本机装了 golangci-lint 才跑，没装时跳过并提示，生成的 skill 给全团队用，不能要求人人都装。
         # repo 没有 .golangci 配置时只报本次改动（相对 HEAD）引入的问题，免得老代码的存量告警挡住每次部署
         has_cfg = any(os.path.exists(os.path.join(repo, f".golangci.{ext}")) for ext in ("yml", "yaml", "toml", "json"))
@@ -133,6 +134,8 @@ def build_values(handoff, pairs, repo):
     else:
         v["TARGET_PATH"] = v["REMOTE_SRC"]
         v["TARGET_DESC"] = f"Python 源码目录 `{v['REMOTE_SRC']}`，来自本地 `{v['PY_SRC']}`"
+        v["DEPLOY_SCOPE"] = (f"推送 `{v['PY_SRC']}` 下 git 跟踪的文件和未被 `.gitignore` 忽略的新文件；"
+                             "被忽略的 `.env`、日志等不推送，本地已删除的文件也不会从容器里删除")
         # .pyc 写到临时目录，不弄脏 repo；本机没装 ruff 时跳过并提示，而不是让检查直接失败
         v.setdefault("CHECK_CMD", f"PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m compileall -q {v['PY_SRC']} && "
                                   f"if command -v ruff >/dev/null; then ruff check {v['PY_SRC']}; else echo '未安装 ruff，跳过'; fi")

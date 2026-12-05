@@ -44,8 +44,8 @@
 
 | 工具 | 适用 | 如何提效 |
 |---|---|---|
-| golangci-lint | Go repo | 生成的 `CHECK_CMD` 检测到即在 `go vet` 之后运行，在本地拦下更多问题，少跑一趟部署；已内含 staticcheck。repo 没有 `.golangci` 配置时只报相对 HEAD 新增的问题，不被存量告警挡住 |
-| ruff | Python repo | `CHECK_CMD` 检测到即运行，可发现未定义变量、错误 import 等 `compileall` 无法检测的问题 |
+| golangci-lint | Go repo | 用户要求本地检查时，生成的 `CHECK_CMD` 检测到即在 `go vet` 之后运行，比 `go vet` 多拦一批问题；已内含 staticcheck。repo 没有 `.golangci` 配置时只报相对 HEAD 新增的问题，不被存量告警挡住。部署流程默认不跑检查 |
+| ruff | Python repo | 用户要求本地检查时由 `CHECK_CMD` 运行，可发现未定义变量、错误 import 等 `compileall` 无法检测的问题 |
 | uv | Python repo | 快速安装与容器同小版本的 Python 并建 `.venv` |
 | rg（ripgrep） | 全部 | Agent 频繁搜索代码，rg 比 grep 快且默认忽略 `.gitignore` 中的文件；Claude Code 自带，其他 Agent 依赖系统安装 |
 

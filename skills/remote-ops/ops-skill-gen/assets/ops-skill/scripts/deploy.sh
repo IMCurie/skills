@@ -33,6 +33,15 @@ DB_SSH=${DB_SSH:-{{SSH_HOST}}}    # 数据库所在机器的 ssh 别名；账号
 if [[ $LANG_KIND == go ]]; then VERSION_FILE="$REMOTE_BIN.version"; else VERSION_FILE="$REMOTE_SRC/VERSION"; fi
 
 MODE=${1:-help}
+log() { echo "==> $*"; }
+die() { echo "!! $*" >&2; exit 1; }
+
+# 部署来源：默认是当前分支的工作区，已提交、未提交和未跟踪（未被 .gitignore 忽略）的改动一起部署；
+# go|py 后面跟分支名时，部署该分支的最新提交，在临时 git worktree 里编译打包，不碰当前工作区
+SRC_REF=""; [[ $MODE == go || $MODE == py ]] && SRC_REF=${2:-}
+SRC_DIR=$PWD
+SRC_COMMIT=""
+
 # 本地版本：HEAD 短哈希。编译和打包用的是工作区，有未提交的改动（含会被打包的新文件）时
 # 加 -dirty.<改动指纹>：内容不同的两份未提交改动，版本号也不同
 local_version() {
@@ -44,10 +53,29 @@ local_version() {
   fp=$( { git diff HEAD; while IFS= read -r f; do [[ -n "$f" ]] && cat "$f"; done <<<"$untracked"; } | cksum | cut -d' ' -f1)
   printf '%s-dirty.%06x\n' "$h" "$((fp % 16777216))"
 }
-VERSION=$(local_version)
+if [[ -n "$SRC_REF" ]]; then
+  SRC_COMMIT=$(git rev-parse --verify -q "$SRC_REF^{commit}" || git rev-parse --verify -q "origin/$SRC_REF^{commit}") \
+    || die "找不到分支或提交：${SRC_REF}（本地和 origin/$SRC_REF 都没有；远端新推的分支先执行 git fetch）"
+  VERSION=$(git rev-parse --short "$SRC_COMMIT")
+  BRANCH=$SRC_REF
+else
+  VERSION=$(local_version)
+  BRANCH=$(git symbolic-ref --short -q HEAD 2>/dev/null) || BRANCH="(detached)"
+fi
 DEPLOYER="$(git config user.email 2>/dev/null || id -un)/$(hostname)"
-log() { echo "==> $*"; }
-die() { echo "!! $*" >&2; exit 1; }
+
+# 部署指定分支时，把它检出到临时 worktree，退出时（含失败）自动清理
+prepare_source() {
+  if [[ -z "$SRC_REF" ]]; then
+    if [[ $VERSION == *-dirty* ]]; then log "部署来源：当前分支 ${BRANCH:-?} 的工作区，含未提交的改动，线上版本记为 $VERSION"
+    else log "部署来源：当前分支 ${BRANCH:-?} @ $VERSION"; fi
+    return 0
+  fi
+  SRC_DIR=$(mktemp -d "${TMPDIR:-/tmp}/deploy-src.XXXXXX")
+  trap 'git worktree remove --force "$SRC_DIR" >/dev/null 2>&1 || rm -rf "$SRC_DIR"; git worktree prune 2>/dev/null || true' EXIT
+  git worktree add -q --detach "$SRC_DIR" "$SRC_COMMIT" || die "检出 $SRC_REF 到临时目录失败"
+  log "部署来源：分支 $SRC_REF @ $(git log -1 --format='%h %s' "$SRC_COMMIT" | cut -c1-80)（不含当前工作区的改动）"
+}
 
 # kubectl 在哪执行：KUBE_HOST=<ssh 别名> 表示通过 ssh 在 {{B_NAME}} 上执行；留空则用本机的 kubectl
 KUBE_HOST=${KUBE_HOST-{{KUBE_HOST}}}
@@ -70,7 +98,7 @@ find_pods() {
   local p
   while IFS= read -r p; do [[ -n "$p" ]] && PODS+=("$p"); done < <(kctl -n "$NS" get pods -l "$SELECTOR" \
     --field-selector=status.phase=Running -o name)
-  [[ ${#PODS[@]} -gt 0 ]] || die "没找到 Running 的 Pod：-n $NS -l $SELECTOR（执行 $0 pods 看全部 Pod）"
+  [[ ${#PODS[@]} -gt 0 ]] || die "没找到 Running 的 Pod：-n $NS -l ${SELECTOR}（执行 $0 pods 看全部 Pod）"
   if [[ -n "${POD:-}" ]]; then  # POD=<名字的一部分>：只针对这一个 Pod
     local keep=()
     for p in "${PODS[@]}"; do [[ $p == *"$POD"* ]] && keep+=("$p"); done
@@ -83,27 +111,28 @@ find_pods() {
 # 对每个 Running 的 Pod 执行同一个函数
 each_pod() { find_pods; local pod; for pod in "${PODS[@]}"; do "$@" "$pod"; done; }
 
-# 线上版本标记：第 1 行版本，第 2 行部署人，第 3 行部署时间
-write_marker() { printf '%s\n%s\n%s\n' "$VERSION" "$DEPLOYER" "$(date '+%F %T %Z')" | kxi "$1" sh -c "cat > '$VERSION_FILE'"; }
+# 线上版本标记：第 1 行版本，第 2 行部署人，第 3 行部署时间，第 4 行分支
+write_marker() { printf '%s\n%s\n%s\n%s\n' "$VERSION" "$DEPLOYER" "$(date '+%F %T %Z')" "$BRANCH" | kxi "$1" sh -c "cat > '$VERSION_FILE'"; }
 read_marker()  { kx "$1" cat "$VERSION_FILE" 2>/dev/null || true; }
 
-# 线上跑的是别人部署的、本地 git 历史里没有的代码时（同事没推送的提交、同事带未提交改动的构建），
-# 部署会把它覆盖掉。先停下来让用户确认。自己反复部署未提交的改动不受影响。
+# 线上跑的是别人部署的、这次要部署的代码里没有的版本时（同事没推送的提交、同事带未提交改动的构建、
+# 同事别的分支），部署会把它覆盖掉。先停下来让用户确认。自己部署过的版本（包括切分支前的）随时可覆盖。
 check_overwrite() {
   [[ "${OVERWRITE:-}" == 1 ]] && return 0
   local pod m remote by base foreign=()
   for pod in "${PODS[@]}"; do
     m=$(read_marker "$pod"); remote=$(sed -n 1p <<<"$m" | tr -d '[:space:]'); by=$(sed -n 2p <<<"$m")
     [[ -z "$remote" || "$remote" == "$VERSION" ]] && continue
+    [[ -n "$by" && "$by" == "$DEPLOYER" ]] && continue
     base=${remote%%-dirty*}
     if [[ $remote == *-dirty* ]]; then
-      [[ -z "$by" || "$by" == "$DEPLOYER" ]] && continue
-    elif git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
+      [[ -z "$by" ]] && continue
+    elif git merge-base --is-ancestor "$base" "${SRC_COMMIT:-HEAD}" 2>/dev/null; then
       continue
     fi
-    foreign+=("$pod：$remote（${by:-部署人未知}）")
+    foreign+=("${pod}：${remote}（${by:-部署人未知}）")
   done
-  [[ ${#foreign[@]} -eq 0 ]] || die "线上版本不在本地 git 历史里，可能是别人部署的、还没提交或还没推送的代码，这次部署会覆盖它：
+  [[ ${#foreign[@]} -eq 0 ]] || die "线上是别人部署的版本，且不包含在这次要部署的代码里（同事没推送的提交、未提交的改动，或别的分支），这次部署会覆盖它：
      ${foreign[*]}
    先告诉用户；用户确认要覆盖时执行：OVERWRITE=1 $0 $LANG_KIND"
 }
@@ -124,9 +153,9 @@ restart_svc() {
     kx "$pod" systemctl status "$SERVICE" --no-pager -l || true
     kx "$pod" journalctl -u "$SERVICE" --no-pager -n 100 || true
     if [[ $MODE == rollback ]]; then
-      die "回滚后服务仍没起来（$pod）：问题不在这次部署的代码，看上面的日志排查环境，或者告诉用户"
+      die "回滚后服务仍没起来（${pod}）：问题不在这次部署的代码，看上面的日志排查环境，或者告诉用户"
     fi
-    die "服务没起来（$pod）。代码问题先修代码；需要先恢复服务时执行：$0 rollback"
+    die "服务没起来（${pod}）。代码问题先修代码；需要先恢复服务时执行：$0 rollback"
   fi
 }
 
@@ -143,10 +172,12 @@ clear_prev() {
 }
 
 deploy_go() {
+  prepare_source
   log "编译 Go ($VERSION, linux/$GOARCH)"
   mkdir -p dist
-  CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" \
-    go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o dist/app "$GO_PKG"
+  local out="$PWD/dist/app"
+  (cd "$SRC_DIR" && CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" \
+    go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$out" "$GO_PKG")
   local sum=""; [[ -n "$SUM_CMD" ]] && sum=$("$SUM_CMD" dist/app | cut -d' ' -f1)
   find_pods
   check_overwrite
@@ -170,9 +201,23 @@ deploy_go() {
   log "完成，版本 $VERSION"
 }
 
+# 要推送的 Python 文件（相对 PY_SRC）：git 跟踪的 + 未跟踪但没被 .gitignore 忽略的，与版本号统计的改动范围一致。
+# 被忽略的文件（.env、日志、本地配置等）不会推进容器。不是 git repo 时退回目录下的全部文件
+py_files() {
+  local d="$SRC_DIR/$PY_SRC" f
+  if git -C "$d" rev-parse >/dev/null 2>&1; then
+    git -C "$d" ls-files -z -co --exclude-standard -- . | while IFS= read -r -d '' f; do
+      [[ -f "$d/$f" && $f != *__pycache__/* ]] && printf '%s\n' "$f"   # -c 会列出已删除的跟踪文件，跳过
+    done
+  else
+    (cd "$d" && find . -type f -not -path '*/__pycache__/*' -not -path './.venv/*' -not -path './.git/*' | sed 's#^\./##')
+  fi
+}
+
 deploy_py() {
+  prepare_source
   log "语法检查（用本机的 python3）"
-  PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m compileall -q "$PY_SRC"   # .pyc 不写进 repo
+  PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m compileall -q "$SRC_DIR/$PY_SRC"   # .pyc 不写进 repo
   find_pods
   check_overwrite
   clear_prev
@@ -182,15 +227,14 @@ deploy_py() {
     kx "$pod" sh -c "rm -rf '$REMOTE_SRC.prev'; mkdir -p '$REMOTE_SRC' && cp -a '$REMOTE_SRC' '$REMOTE_SRC.prev'"
     log "[$pod] 同步代码（覆盖写入，不删除容器里多出的文件）"
     if [[ $PY_SYNC == tar ]]; then
-      tar -C "$PY_SRC" --exclude='__pycache__' --exclude='.venv' --exclude='.git' -czf - . \
+      py_files | tar -C "$SRC_DIR/$PY_SRC" -czf - -T - \
         | kxi "$pod" tar -C "$REMOTE_SRC" --no-same-owner -xzf -
     else
       # 容器里没有 tar：逐个文件流式写入，文件多时较慢
       local f
       while IFS= read -r f; do
-        f=${f#./}
-        kxi "$pod" sh -c "mkdir -p \"\$(dirname '$REMOTE_SRC/$f')\" && cat > '$REMOTE_SRC/$f'" < "$PY_SRC/$f"
-      done < <(cd "$PY_SRC" && find . -type f -not -path '*/__pycache__/*' -not -path './.venv/*' -not -path './.git/*')
+        kxi "$pod" sh -c "mkdir -p \"\$(dirname '$REMOTE_SRC/$f')\" && cat > '$REMOTE_SRC/$f'" < "$SRC_DIR/$PY_SRC/$f"
+      done < <(py_files)
     fi
     write_marker "$pod"
     restart_svc "$pod"
@@ -227,10 +271,10 @@ show_status() {
 }
 
 show_version() {
-  local pod=$1 m remote who
+  local pod=$1 m remote who br
   m=$(read_marker "$pod"); remote=$(sed -n 1p <<<"$m" | tr -d '[:space:]')
-  who=$(sed -n '2,3p' <<<"$m" | paste -sd ' ' -)
-  echo "[$pod] 线上版本：${remote:-未知（没有版本标记：还没用本脚本部署过，或者已回滚到首次部署之前）}${who:+（$who 部署）}；本地：$VERSION（-dirty 表示有未提交的改动）"
+  who=$(sed -n '2,3p' <<<"$m" | paste -sd ' ' -); br=$(sed -n 4p <<<"$m")
+  echo "[$pod] 线上版本：${remote:-未知（没有版本标记：还没用本脚本部署过，或者已回滚到首次部署之前）}${br:+，分支 $br}${who:+（$who 部署）}；本地：${VERSION}，分支 ${BRANCH:-?}（-dirty 表示有未提交的改动）"
   if [[ -n "$remote" && "$remote" == "$VERSION" ]]; then echo "[$pod] 一致"; else echo "[$pod] 不一致"; fi
 }
 
@@ -241,7 +285,7 @@ show_since() {
   kx "$1" journalctl -u "$SERVICE" --no-pager "${args[@]}"
 }
 show_grep()  {
-  log "[$1] 日志中包含“$PATTERN”的行（--since '$SINCE'）"
+  log "[$1] 日志中包含“${PATTERN}”的行（--since '$SINCE'）"
   # grep 在本机执行，容器里不需要有 grep
   kx "$1" journalctl -u "$SERVICE" --no-pager --since "$SINCE" | grep -i -- "$PATTERN" || echo "（没有匹配）"
 }
@@ -273,7 +317,7 @@ call_api() {
 
   if [[ $via != pod && -n "$KUBE_HOST" ]] && ssh "$KUBE_HOST" 'command -v curl' >/dev/null 2>&1; then
     ip=$(kctl -n "$NS" get "$pod" -o jsonpath='{.status.podIP}')
-    log "[$pod] $API_METHOD http://$ip:$API_PORT$path（在 {{B_NAME}} 上用 curl）"
+    log "[$pod] $API_METHOD http://$ip:$API_PORT${path}（在 {{B_NAME}} 上用 curl）"
     out=$(ssh "$KUBE_HOST" "curl $(printf '%q ' "${copts[@]}" "http://$ip:$API_PORT$path")" 2>&1) || rc=$?
   elif [[ $via == node ]]; then
     die "API_VIA=node 需要 {{B_NAME}} 上有 curl，且 KUBE_HOST 不为空"
@@ -284,7 +328,7 @@ call_api() {
       if [[ $via == pod ]]; then die "容器里没有 curl / python3 / wget，没法在容器里调用接口。去掉 API_VIA=pod，改走 {{B_NAME}}"
       else die "{{B_NAME}} 上没有 curl，容器里也没有 curl / python3 / wget，没法调用接口。在 {{B_NAME}} 上装 curl 即可"; fi
     fi
-    log "[$pod] $API_METHOD $url（在容器里用 $tool）"
+    log "[$pod] $API_METHOD ${url}（在容器里用 ${tool}）"
     case "$tool" in
       curl)    out=$(kx "$pod" curl "${copts[@]}" "$url" 2>&1) || rc=$? ;;
       python3) out=$(kx "$pod" python3 -c "$API_PY" "$API_METHOD" "$url" "$API_BODY" "${API_HEADER:-}" "$API_CTYPE" 2>&1) || rc=$? ;;
@@ -297,7 +341,7 @@ call_api() {
   [[ ${#out} -le 20000 ]] || echo "…（已截断，共 ${#out} 字节）"
   if [[ $rc -ne 0 ]]; then
     API_FAILED=1
-    log "[$pod] 请求失败（退出码 $rc）。连不上时先看 $0 status 服务是否在跑、端口是不是 $API_PORT"
+    log "[$pod] 请求失败（退出码 ${rc}）。连不上时先看 $0 status 服务是否在跑、端口是不是 $API_PORT"
   fi
 }
 
@@ -356,7 +400,7 @@ db_query() {
     SELECT|SHOW|DESC|DESCRIBE|EXPLAIN|WITH) ;;
     *) die "db 只做只读查询（SELECT / SHOW / DESCRIBE / EXPLAIN）。导入数据用 db-mock，清空重来用 db-reset，见 $0 help" ;;
   esac
-  log "[$DB_NAME] $sql（只读事务）"
+  log "[$DB_NAME] ${sql}（只读事务）"
   out=$(dbq --table "$DB_NAME" -e "SET SESSION TRANSACTION READ ONLY; START TRANSACTION READ ONLY; $sql; ROLLBACK" 2>&1) || rc=$?
   print_capped "$out"
   return $rc
@@ -378,7 +422,7 @@ db_tables() {
 # 写操作之前的检查：SQL 文件里会被写的表必须都是本服务的表
 check_sql_file() {
   local f=$1 targets bad=() t
-  [[ -f "$f" ]] || die "找不到 $f（路径相对 repo 根目录）"
+  [[ -f "$f" ]] || die "找不到 ${f}（路径相对 repo 根目录）"
   if grep -qiE '\b(drop|create|alter)[[:space:]]+(database|schema|user)\b|\bgrant\b|\brevoke\b|^[[:space:]]*use[[:space:]]' "$f"; then
     die "$f 里有库级或账号级的语句（DROP/CREATE DATABASE、GRANT、USE 等），超出本服务的范围"
   fi
@@ -464,8 +508,10 @@ usage() {
   cat <<EOF
 用法: $0 <子命令>
 
-会改动线上（会重启 $SERVICE）:
-  $LANG_KIND                    编译 / 打包并部署当前代码（线上是别人部署的版本时会停下，确认后加 OVERWRITE=1）
+会改动线上（会重启 ${SERVICE}）:
+  $LANG_KIND [分支]             编译 / 打包并部署。默认部署当前分支的工作区（含未提交和未跟踪的改动）；
+                        给出分支名时部署该分支的最新提交，不影响当前工作区。
+                        线上是别人部署的版本时会停下，确认后加 OVERWRITE=1
   rollback [$LANG_KIND]         换回上一版并重启
   restart               只重启服务，不换代码
 
@@ -481,13 +527,13 @@ usage() {
   unit                  容器内 $SERVICE 的 unit 文件
   exec <命令...>        在容器里执行一条只读命令，例如 exec cat /etc/hosts
   api [方法] <路径> [请求体]
-                        调用服务的 HTTP 接口（端口 $API_PORT），每个副本各调一次，例如 api /healthz
+                        调用服务的 HTTP 接口（端口 ${API_PORT}），每个副本各调一次，例如 api /healthz
                         GET 以外的方法要加 --write，且只发给一个 Pod，例如 api --write POST /jobs '{"id":1}'
                         环境变量：API_HEADER='Authorization: …'、API_CTYPE、API_VIA=node|pod、API_PORT
 EOF
   [[ -n "$DB_NAME" ]] && cat <<EOF
 
-数据库（{{B_NAME}} 本机上的库 $DB_NAME，所有服务共用；本服务的表：$DB_TABLES）:
+数据库（{{B_NAME}} 本机上的库 ${DB_NAME}，所有服务共用；本服务的表：${DB_TABLES}）:
   db "<SQL>"            只读查询，只接受一条 SELECT / SHOW / DESCRIBE / EXPLAIN，在只读事务里执行
   db-tables             本服务各表的行数，以及其他服务的表是否有外键指向本服务的表
   db-snapshot [名字]    把本服务的表导出成快照（存在数据库那台机器上，保留最近 20 个）
@@ -509,7 +555,6 @@ esac
 
 case "$MODE" in
   go|py)    [[ $MODE == "$LANG_KIND" ]] || die "这个服务是 $LANG_KIND 项目，请执行：$0 $LANG_KIND"
-            [[ $VERSION != *-dirty* ]] || log "注意：本地有未提交的改动，会一起部署，线上版本记为 $VERSION"
             "deploy_$MODE" ;;
   rollback) rollback "${2:-}" ;;
   restart)  each_pod restart_svc ;;
