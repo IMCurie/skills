@@ -1,0 +1,14 @@
+-- myapp 的表（库 appdb 由所有服务共用）
+CREATE TABLE IF NOT EXISTS myapp_items (
+  id INT PRIMARY KEY AUTO_INCREMENT,
+  name VARCHAR(64) NOT NULL,
+  price_cents INT NOT NULL,
+  active TINYINT NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS myapp_orders (
+  id INT PRIMARY KEY AUTO_INCREMENT,
+  item_id INT NOT NULL,
+  qty INT NOT NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (item_id) REFERENCES myapp_items(id)
+);

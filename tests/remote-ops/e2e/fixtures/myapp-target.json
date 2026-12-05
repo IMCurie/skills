@@ -1,0 +1,33 @@
+{
+  "schema": 2,
+  "audited_at": "2026-12-05",
+  "status": "ready",
+  "blockers": [],
+  "SSH_HOST": "b",
+  "B_NAME": "k3s-node-2",
+  "NS": "app",
+  "SELECTOR": "app=myapp",
+  "CONTAINER": "",
+  "SERVICE": "myapp.service",
+  "LANG": "go",
+  "REMOTE_BIN": "/usr/local/bin/myapp",
+  "GO_PKG": "./cmd/myapp",
+  "REMOTE_SRC": "",
+  "PY_SRC": "",
+  "GOARCH": "arm64",
+  "B_ARCH": "aarch64",
+  "K3S_VERSION": "k3s version v1.31.4+k3s1",
+  "PERSISTENT": "no",
+  "HAS_TAR": "yes",
+  "HAS_SHA256SUM": "yes",
+  "HAS_MD5SUM": "yes",
+  "API_PORT": "8080",
+  "DB_KIND": "mysql",
+  "DB_NAME": "appdb",
+  "DB_TABLES": [
+    "myapp_items",
+    "myapp_orders"
+  ],
+  "DB_SEED": "db/seed.sql",
+  "DB_MOCK_DIR": "db/mock"
+}

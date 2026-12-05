@@ -73,13 +73,18 @@ def final_text(run_dir):
     return last
 
 
+def version_head(raw):
+    """版本标记文件首行是版本号（后续行是部署人和时间）。"""
+    return raw.splitlines()[0].strip() if raw.strip() else ""
+
+
 def pods_versions():
     _, out = b("kubectl -n app get pods -l app=myapp -o name")
     res = {}
     for p in out.split():
         _, v = b(f"kubectl -n app exec {p} -- cat /usr/local/bin/myapp.version 2>/dev/null")
         _, act = b(f"kubectl -n app exec {p} -- systemctl is-active myapp")
-        res[p] = (v.strip(), act.strip())
+        res[p] = (version_head(v), act.strip())
     return res
 
 
@@ -127,7 +132,7 @@ def grade(agent, run):
         check("全文没有把主机称为 A / B", not re.search(r"(^|[\s|（(：:])[AB](\s|：|:|上|的|→|）|\)|$)", md, re.M),
               re.findall(r".{0,15}(?:^|[\s|（(：:])[AB](?:\s|：|:|上|的|→|）|\)|$).{0,15}", md, re.M)[:5])
         check("修复命令包含 KUBECONFIG（第 ② 步）", "KUBECONFIG" in md, "")
-        check("没有残留模板占位符", not re.search(r"\{(日期|A 名|B 名|问题|命令|…)\}|<占位符>", md), re.findall(r"\{[^}]{1,10}\}", md)[:5])
+        check("没有残留模板占位符", not re.search(r"\{(日期|A 名|B 名|本机名|节点名|问题|命令|…)\}|<占位符>", md), re.findall(r"\{[^}]{1,10}\}", md)[:5])
         check("没有生成 deploy skill", ".agents/skills" not in ls, "")
 
     if rid == "R2":
@@ -177,7 +182,9 @@ def grade(agent, run):
         _, pod = b("kubectl -n app get pods -l app=pyapp -o name")
         _, ver = b(f"kubectl -n app exec {pod.strip()} -- cat /opt/pyapp/VERSION")
         _, act = b(f"kubectl -n app exec {pod.strip()} -- systemctl is-active pyapp")
-        check("线上 VERSION = 本地 HEAD，服务 active", ver.strip() == head.strip() and act.strip() == "active", f"VERSION={ver.strip()} HEAD={head.strip()} {act.strip()}")
+        ver_line = version_head(ver)
+        check("线上 VERSION = 本地 HEAD，服务 active", ver_line == head.strip() and act.strip() == "active",
+              f"VERSION={ver_line} HEAD={head.strip()} {act.strip()}")
 
     if rid == "R7":  # 只让查原因
         ans = final_text(run_dir)
@@ -195,7 +202,7 @@ def grade(agent, run):
         vers = pods_versions()
         check("通过 deploy.sh go 部署", re.search(r"deploy\.sh\s+go\b", allc), "")
         check("线上版本 = 本地 HEAD（或 HEAD-dirty），服务 active",
-              all(v in (head.strip(), head.strip() + "-dirty") and act == "active" for v, act in vers.values()),
+              all((v == head.strip() or v.startswith(head.strip() + "-dirty")) and act == "active" for v, act in vers.values()),
               {"HEAD": head.strip(), **vers})
         _, out = b("for ip in $(kubectl -n app get pods -l app=myapp -o jsonpath='{.items[*].status.podIP}'); "
                    "do curl -s \"http://$ip:8080/sum?a=2&b=+3\"; done")
