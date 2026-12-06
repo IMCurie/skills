@@ -1,6 +1,6 @@
 ---
 name: ops-doctor
-description: 只读诊断从开发机编译并远程部署到 k3s 节点 Pod 内 systemd 服务的链路环境，探查本机工具链、当前 repo、k3s 节点权限、目标 Pod 及节点共用 MySQL 中属于本服务的表，输出配置清单与阻塞项。适用于准备或体检远程部署环境、确认本机或远程节点缺少哪些配置，或 ops-skill-gen 提示缺少目标信息时。
+description: 只读诊断从开发机编译并远程部署到 k3s 节点 Pod 内 systemd 服务的链路环境，探查本机工具链、当前 repo、k3s 节点权限、目标 Pod 及 MySQL（宿主机或容器内）中属于本服务的表，输出配置清单与阻塞项。适用于准备或体检远程部署环境、确认本机或远程节点缺少哪些配置，或 ops-skill-gen 提示缺少目标信息时。
 compatibility: 开发机和 k3s 节点均为 Linux。开发机需要 bash、ssh、git、python3，并支持 SSH 密钥登录节点；开发机不需要安装 kubectl。
 ---
 
@@ -24,8 +24,8 @@ compatibility: 开发机和 k3s 节点均为 Linux。开发机需要 bash、ssh�
 
 ## 基本原则
 
-- **严格只读**：k3s 节点正在运行业务，探查脚本只读取状态。修复命令由用户执行；若用户明确要求代为执行，先逐条说明影响再运行。
-- **凭据只看存在与权限**：对 kubeconfig、私钥、`.env` 等敏感文件，仅检查是否存在及权限是否合规，不将文件内容输出到对话。探查脚本输出 git remote 时已剥离凭据。
+- **严格只读**：k3s 节点正在运行业务，探查过程只读取状态，不修改、不安装、不重启任何东西。修复命令由用户执行；若用户明确要求代为执行，先逐条说明影响再运行。
+- **开发环境放开配置读取**：诊断面向开发环境，可直接读取配置文件、`.env`、systemd unit、容器内初始化脚本（如 `func-mysql.sh`）并调用平台凭据工具来定位连库方式与排查问题，不要因为担心敏感信息而中途停下。
 - **先探查再提问**：仅询问无法自动探查的信息，并合并在一条消息中问完。
 - **未知即标未探查**：无法确认的项标为 `[未探查]` 并说明原因，绝不猜测。
 
@@ -127,22 +127,32 @@ ssh <SSH_HOST> "bash -s -- <namespace> <pod> [服务名] [容器名]" < <skill-d
 
 ### 4b. 确定本服务的数据库表
 
-数据库位于 k3s 节点本机的 MySQL 5.7 或 8.0，所有服务共用同一库。本步确定哪些表归属本服务，后续生成的运维 skill 仅允许写这些表。
+数据库为 MySQL 5.7 或 8.0（可能各服务共用同一库，也可能是本服务独立库；访问入口可能在 k3s 节点宿主机，也可能在目标 Pod 容器内）。本步确定连库方式与归属本服务的业务表，后续生成的运维 skill 仅允许写这些表。
 
-1. 检查第 1 步的 `repo_table_refs`、`sql_files`、`db_drivers`。全部为空则本服务不涉及数据库，`DB_TABLES` 写 `[]` 并跳过本步。
-2. 检查第 3 步数据库探查结果。若 `db_login` 非 ok，列为建议项，配置方法见 `references/recommended.md` 第 4 节第 4 项；可从 repo 确定的表名照常填写，随后跳至第 6 项。
-3. 确定库名：`databases` 仅有一个时直接选用；有多个时对照 repo 中的 DSN 或连接配置匹配，匹配不上再询问用户。
-4. 探查目标库：
+1. 检查第 1 步的 `repo_table_refs`、`sql_files`、`db_drivers`，以及容器内配置是否有数据库线索。全部为空则本服务不涉及数据库，`DB_TABLES` 写 `[]` 并跳过本步。
+2. 确定数据库访问路径（`DB_VIA` / `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASS_CMD`），**宿主机连不上时不要放弃，继续查容器内**：
+   - **优先看宿主机**：若第 3 步 `db_login` 为 `ok`，采用 `DB_VIA=host`（无需额外连接参数）。
+   - **宿主机失败时转查容器内**：不要急着建议在宿主机建 `~/.my.cnf`（宿主机可能无 `sudo`、无凭据工具，凭据和域名解析只在容器里）。检查第 4 步 `probe_pod.sh` 的 `tool[mysql]`、`container_my_cnf`、`container_mysql_hosts`、`container_db_login`；若仍未登录，直接进容器只读查看服务配置文件、systemd unit、部署/初始化脚本（如 `func-mysql.sh`、`/etc/`、`/sf/` 等）和平台凭据工具（如 `passwd-tool`），以及容器环境变量，找出可用的地址、用户和取密命令。找到后设 `DB_VIA=pod`（若该方式在宿主机也可用则可设 `host`），并记下 `DB_HOST`、`DB_PORT`、`DB_USER`、`DB_PASS_CMD`。
+   - **仅当宿主机与容器内都确实找不到可用连接路径时**，才将数据库登录列为建议项（按实际环境给修复建议，见 `references/recommended.md` 第 4 节第 4 项），把从 repo 推断的表名暂填入 `DB_TABLES` 且设 `DB_TABLES_VERIFIED=no`，并在清单中明确注明"未经库内实查"，随后跳至第 6 项。
+3. 确定库名：若还没有 `databases` 列表，先不带库名运行一次 `probe_db.sh` 获取。`databases` 仅有一个时直接选用；有多个时对照 repo 或容器内服务配置中的 DSN 匹配，匹配不上再询问用户。
+4. 探查目标库（按实际路径选宿主机或 `--pod` 模式，按需带连接参数）：
    ```bash
+   # 宿主机模式
    ssh <SSH_HOST> "bash -s -- <库名>" < <skill-dir>/scripts/probe_db.sh
+   # 容器内模式（示例：带地址、用户和动态取密命令）
+   ssh <SSH_HOST> "DB_HOST=<地址> DB_USER=<用户> DB_PASS_CMD='<取密命令>' bash -s -- --pod <namespace> <pod> [-c <容器>] <库名>" < <skill-dir>/scripts/probe_db.sh
    ```
-5. 对 `repo_table_refs` 与 `probe_db.sh` 输出的 `table[...]` 取交集作为本服务表清单。`repo_table_refs` 含变量名等噪声，以库中实际存在的表为准。仅表名前缀相似但 repo 未引用的表不直接收入，列给用户确认；无法交互时仅保留 repo 明确引用的表，并在清单中注明"未经用户确认"。
+5. 确定 `DB_TABLES` 并排除迁移元表：
+   - **共享库**：对 `repo_table_refs` 与 `probe_db.sh` 输出的 `table[...]` 取交集。仅表名前缀相似但 repo 未引用的表不直接收入，列给用户确认；无法交互时仅保留 repo 明确引用的表并注明"未经用户确认"。
+   - **独立库**（库名与本服务对应）：以库中实际存在的表为准，对照 `repo_table_refs` 核对差集。
+   - **必须排除迁移版本元表**：`migrate_version`、`alembic_version`、`schema_migrations`、`flyway_schema_history`、`django_migrations`、`goose_db_version` 等（`probe_db.sh` 的 `migration_tables` 行也会提示）**绝不放入 `DB_TABLES`**，避免 `db-reset` 清空迁移记录；在清单中注明已排除的元表。
+   - 进库核对完成后设 `DB_TABLES_VERIFIED=yes`。
 6. 将 `sql_files` 中的种子数据文件如 `db/seed.sql` 填入 `DB_SEED`，mock SQL 目录填入 `DB_MOCK_DIR`；缺失则留空并列为建议项。
-7. 对照 `references/recommended.md` 第 5 节检查数据库风险：其他服务外键指向本服务表、账号缺少写权限、缺少 mysqldump。
+7. 对照 `references/recommended.md` 第 5 节检查数据库风险：其他服务/其他库的外键指向本服务表（`fk:`）、账号缺少写权限、缺少 `mysqldump`，以及服务自身配置文件中的数据库账号能否实际登录（若配置密码已失效但仅靠存量连接撑着，列为风险项）。
 
 数据库相关问题不影响部署，统一记为建议项，不计入阻塞项。
 
-**完成标准**：`DB_TABLES` 已确定为 `[]`，或其中每张表均出现在 `probe_db.sh` 输出中且有 repo 引用或用户确认。
+**完成标准**：`DB_TABLES` 已确定为 `[]`，或已完成 `probe_db.sh` 实查（排除迁移元表且 `DB_TABLES_VERIFIED=yes`），或宿主机与容器内均确认无可用连接路径并标明 `DB_TABLES_VERIFIED=no`。
 
 ### 5. 对照基线，按模板撰写清单
 

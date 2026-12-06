@@ -23,7 +23,9 @@ main() {
   [ -d /var/lib/rancher ] && kv disk_rancher "$(df -h /var/lib/rancher 2>/dev/null | awk 'NR==2{print $4" free / "$2}')"
 
   sec "远程节点权限"
-  if sudo -n true 2>/dev/null; then
+  if ! command -v sudo >/dev/null 2>&1; then
+    kv sudo_nopasswd "no (sudo command not found)"
+  elif sudo -n true 2>/dev/null; then
     kv sudo_nopasswd "yes (all commands)"
   else
     kv sudo_nopasswd "no"
@@ -60,13 +62,12 @@ main() {
     kv kube_system_pods "$($K get pods -n kube-system --no-headers 2>/dev/null | wc -l)"
   fi
 
-  sec "数据库（这台机器上的 MySQL，不在 Pod 里）"
+  sec "数据库（宿主机侧探测；宿主机失败时在第 4b 步继续查 Pod 容器内）"
   cli=$(command -v mysql || true)
   kv mysql_client "${cli:-MISSING}${cli:+ ($("$cli" --version 2>&1 | head -1))}"
   kv mysqldump "$(command -v mysqldump || echo MISSING)"
   kv mysqld_process "$(pgrep -x mysqld >/dev/null 2>&1 && echo running || echo "none（也可能跑在别的命名空间里，以 db_login 为准）")"
   kv mysqld_listen "$(ss -ltn 2>/dev/null | awk '$4 ~ /:3306$/ {printf "%s ", $4}')"
-  # 只看 ~/.my.cnf 是否存在和权限，不读内容
   kv my_cnf "$([ -f "$HOME/.my.cnf" ] && stat -c '%a' "$HOME/.my.cnf" || echo MISSING)"
   if [ -n "$cli" ]; then
     # stdin 是 /dev/null，没有密码时 mysql 直接报错，不会卡在密码提示上

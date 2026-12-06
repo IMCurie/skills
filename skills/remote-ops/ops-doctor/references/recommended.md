@@ -150,22 +150,25 @@ Go 项目需将 `/usr/local/go/bin` 与 `$HOME/go/bin` 加入 `PATH`。
    - `kubectl_access: FAILED`：先通过 `service[k3s]` 或 `sudo k3s kubectl get nodes` 确认 k3s 正在运行，再按上述步骤排查。
    - 验证：`ssh <SSH_HOST> kubectl get nodes` 无需 sudo 即可列出节点。
 
-4. **节点本机 MySQL 配置**：仅在服务涉及数据库时需要。数据库位于节点本机的 MySQL 5.7 或 8.0，所有服务共用同一库，生成的 skill 通过 `ssh <SSH_HOST>` 在节点执行 `mysql` 与 `mysqldump`：
+4. **MySQL 访问配置（宿主机或容器内）**：仅在服务涉及数据库时需要。数据库为 MySQL 5.7 或 8.0（共享库或独立库），生成的 skill 支持两条路径：
 
-   - 节点安装 `mysql` 与 `mysqldump`，检查 `probe_remote.sh` 的 `mysql_client`、`mysqldump`；缺失时执行 `sudo apt install -y mysql-client`。客户端 8.0 连接服务端 5.7 同样可用，生成的 skill 会自动附加 `--column-statistics=0`。
-   - 登录用户配置免密登录文件 `~/.my.cnf` 且权限为 `600`。账号密码由用户或 DBA 直接写入节点，不经过 Agent：
+   - **路径 A：宿主机访问（`DB_VIA=host`，默认）** — 节点本机装有 `mysql` 和 `mysqldump`，通过 `ssh <SSH_HOST>` 在节点执行。
+     - 缺少客户端时执行 `sudo apt install -y mysql-client`（宿主机无 `sudo` 时改走路径 B 或联系管理员）。客户端 8.0 连接服务端 5.7 同样可用，生成的 skill 会自动附加 `--column-statistics=0`。
+     - 登录凭据优先通过登录用户的 `~/.my.cnf`（权限 `600`）提供，也可通过 `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASS_CMD` 指定：
 
-     ```bash
-     ssh <SSH_HOST> 'umask 077; cat > ~/.my.cnf'    # 输入以下内容，Ctrl-D 结束
-     [client]
-     user=<数据库账号>
-     password=<密码>
-     host=127.0.0.1                                 # 仅在 MySQL 不提供本机 socket 时添加
-     ```
+       ```bash
+       ssh <SSH_HOST> 'umask 077; cat > ~/.my.cnf'    # 输入以下内容，Ctrl-D 结束
+       [client]
+       user=<数据库账号>
+       password=<密码>
+       host=127.0.0.1                                 # 仅在 MySQL 不提供本机 socket 时添加
+       ```
 
-     账号的主机限制须与连接方式匹配：走 socket 对应 `'账号'@'localhost'`，走 TCP `127.0.0.1` 对应 `'账号'@'127.0.0.1'`，否则会报 `Access denied`。
-   - 权限要求：只读查询需要 `SELECT`；mock 与重置需要 `INSERT, UPDATE, DELETE, DROP`，其中 `TRUNCATE` 依赖 `DROP` 权限。可从 `probe_db.sh` 的 `grant:` 行确认。
-   - 验证：`ssh <SSH_HOST> 'mysql -N -e "SELECT 1"'` 输出 `1`。
+       账号的主机限制须与连接方式匹配：走 socket 对应 `'账号'@'localhost'`，走 TCP `127.0.0.1` 对应 `'账号'@'127.0.0.1'`，否则会报 `Access denied`。
+   - **路径 B：容器内访问（`DB_VIA=pod`）** — 宿主机无 `~/.my.cnf`、无 `sudo`，或数据库域名解析（如 `mysql.cloud.vt`）、平台凭据工具（如 `/sf/bin/passwd-tool`）和密钥材料都在业务容器内时，直接在目标 Pod 容器内执行 `mysql` 与 `mysqldump`。
+     - 诊断时直接读取容器内的服务配置、初始化脚本和平台凭据工具，把地址、端口、用户和取密命令写入 `DB_HOST`、`DB_PORT`、`DB_USER`、`DB_PASS_CMD`；`deploy.sh` 执行时在容器内通过 `MYSQL_PWD` 动态注入密码，快照流式写回宿主机 `~/.remote-ops/db-snapshots/`。
+   - **权限要求**：只读查询需要 `SELECT`；mock 与重置需要 `INSERT, UPDATE, DELETE, DROP`，其中 `TRUNCATE` 依赖 `DROP` 权限。可从 `probe_db.sh` 的 `grant:` 行确认。
+   - **验证**：`probe_db.sh`（宿主机或 `--pod` 模式）能成功列出目标库表，或生成后执行 `$D db-tables` 正常返回行数。
    - 所有数据库问题均不影响部署，记为建议项，不计入阻塞项。
 
 ## 5. 判断规则
@@ -190,9 +193,11 @@ Go 项目需将 `/usr/local/go/bin` 与 `$HOME/go/bin` 加入 `PATH`。
 | 本机非 Linux，如 Darwin / MINGW | 本插件仅适配 Linux，未兼容其他系统工具差异 | 列为建议项，提醒换用 Linux、虚拟机或 WSL2，不阻塞生成 |
 | 无表名线索、`sql_files` 与 `db_drivers` | 本服务不涉及数据库 | `DB_TABLES` 写 `[]`，清单注明"本服务不涉及数据库"，生成物不含数据库命令 |
 | 库中有前缀相似但 repo 未引用的表 | 可能是废弃表或其他服务的表 | 不直接写入 `DB_TABLES`，列出请用户确认 |
-| `db_login: FAILED` 或 `my_cnf: MISSING` | 数据库命令暂时不可用 | 列为建议项并给出第 4 节第 4 项配置步骤；可推断的表名照常写入，配好即用 |
+| 宿主机 `db_login: FAILED` 或 `my_cnf: MISSING` | 宿主机侧无法直接连库 | **先转查目标 Pod 容器内**的 `mysql`、配置、初始化脚本和平台凭据工具；容器内可连则改用 `DB_VIA=pod` + `DB_PASS_CMD`。仅当宿主机与容器内都连不上时，才列为建议项并标 `DB_TABLES_VERIFIED=no` |
+| 库中含迁移版本元表（`migrate_version`、`alembic_version`、`schema_migrations` 等） | 放入 `DB_TABLES` 会被 `db-reset` 清空，破坏迁移状态 | **排除在 `DB_TABLES` 之外**，在清单中注明已排除 |
+| 服务自身配置中的 DB 账号登录失败（如密码已改但存量长连接尚在） | 服务重启或断连重连后将连不上库 | 列入风险并说明具体配置文件与报错 |
 | 账号缺 `INSERT` / `DELETE` / `DROP` 权限 | mock 与重置会失败，只读查询正常 | 列为建议项，写明缺失权限交 DBA 处理 |
-| 其他服务表存在外键指向本服务表 `fk:` | 清空本服务表会破坏对方关联数据 | 列入风险 |
+| 其他服务或其他库的表存在外键指向本服务表 `fk:` | 清空本服务表会破坏对方关联数据 | 列入风险 |
 | repo 缺少种子数据或 mock SQL 文件 | `db-reset` 仅清空，`db-mock` 无现成文件 | 列为建议项，建议建立 `db/seed.sql` 和 `db/mock/`，内容仅限本服务的表 |
 | SSH 连接失败 | 无法探查节点与 Pod | 免密登录列为首条阻塞项，节点部分标为 `[未探查]`，其余照常输出，`status` 写 `blocked` |
 

@@ -70,7 +70,7 @@ k3s 的 kubectl 没设 `KUBECONFIG` 时只读 root 专用的 `/etc/rancher/k3s/k
 | {本机名} | {系统}，shell {zsh/bash}，{Go / Python 版本} |
 | {节点名} | {系统}，{架构}，{k3s 版本}，登录用户 {user} |
 | 目标服务 | PID 1 = {systemd}，ExecStart = `{…}`，部署路径 `{…}` 位于 {卷 / overlay}，{持久 / 临时}，副本数 {n} |
-| 数据库 | {节点名} 本机 `{库名}`，本服务的表 {表名，注明来自 repo 引用还是用户确认 ｜ 不涉及} |
+| 数据库 | {访问路径（宿主机 / Pod 内，地址与取密方式）} `{库名}`，本服务的表 {表名，注明已实查或未实查，及已排除的迁移元表 ｜ 不涉及} |
 
 ## 4. 检查明细
 
@@ -95,7 +95,8 @@ k3s 的 kubectl 没设 `KUBECONFIG` 时只读 root 专用的 `/etc/rancher/k3s/k
 | REMOTE_BIN + GO_PKG 或 REMOTE_SRC + PY_SRC | {…} |
 | GOARCH / PERSISTENT | {…} |
 | API_PORT | {…} |
-| DB_NAME / DB_TABLES | {…，不涉及数据库写“无”} |
+| DB_VIA / DB_HOST / DB_USER / DB_PASS_CMD | {…，不涉及数据库写“无”} |
+| DB_NAME / DB_TABLES / DB_TABLES_VERIFIED | {…，不涉及数据库写“无”} |
 | DB_SEED / DB_MOCK_DIR | {…} |
 
 {没探查到、因此没写入的字段及原因}

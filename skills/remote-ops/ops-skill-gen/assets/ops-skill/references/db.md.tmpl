@@ -1,6 +1,6 @@
 # 数据库：{{DB_NAME}}
 
-`D` 指 `{{SKILL_DIR}}/scripts/deploy.sh`。数据库是 {{B_NAME}} 本机上的 MySQL 5.7 或 8.0，不在 Pod 里。命令通过 `ssh {{SSH_HOST}}` 在节点上执行 `mysql`，凭据取自节点登录用户的 `~/.my.cnf`。库里还有其他服务的表：可以只读查询任何表，但只写本服务的表 `{{DB_TABLES}}`。
+`D` 指 `{{SKILL_DIR}}/scripts/deploy.sh`。{{DB_ACCESS_DESC}}。可以只读查询任意表，但写操作只允许动本服务的业务表 `{{DB_TABLES}}`（迁移元表已排除，不会被 `db-reset` 清空）。
 
 ## 只读查询
 

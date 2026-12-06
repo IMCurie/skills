@@ -42,10 +42,26 @@ kv pid1 "$pid1"
 kv arch "$(uname -m)"
 kv os "$( (. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME") || uname -s)"
 kv whoami "$(id -un 2>/dev/null || id -u)"
-for t in sh bash tar systemctl journalctl python3 python; do
+for t in sh bash tar systemctl journalctl python3 python mysql mysqldump; do
   p=$(command -v "$t" 2>/dev/null); kv "tool[$t]" "${p:-MISSING}"
 done
 command -v python3 >/dev/null 2>&1 && kv python3_version "$(python3 --version 2>&1)"
+# 容器内数据库线索（宿主机连不上 MySQL 时供回退）
+my_cnfs=""
+for f in "$HOME/.my.cnf" /etc/my.cnf /etc/mysql/my.cnf /sf/etc/my.cnf; do
+  if [ -f "$f" ]; then my_cnfs="${my_cnfs:+$my_cnfs }$f"
+  elif [ -L "$f" ]; then my_cnfs="${my_cnfs:+$my_cnfs }$f(broken)"; fi
+done
+[ -n "$my_cnfs" ] && kv container_my_cnf "$my_cnfs"
+mhosts=$(grep -iE 'mysql|mariadb' /etc/hosts 2>/dev/null | tr '\n' ';' | sed 's/;$//')
+[ -n "$mhosts" ] && kv container_mysql_hosts "$mhosts"
+if command -v mysql >/dev/null 2>&1; then
+  if out=$( (command -v timeout >/dev/null 2>&1 && timeout 5 mysql --connect-timeout=3 -N -e 'SELECT VERSION()' || mysql --connect-timeout=3 -N -e 'SELECT VERSION()') </dev/null 2>&1 ); then
+    kv container_db_login "ok ($out)"
+  else
+    kv container_db_login "FAILED: $(printf '%s' "$out" | head -1)"
+  fi
+fi
 # 监听中的 TCP 端口（同一 Pod 的容器共享网络）。/proc/net/tcp 里状态 0A = LISTEN，端口是十六进制
 listen_ports() {  # 参数：只保留这些 socket inode（为空表示全部）
   cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v want=" $1 " '$4=="0A" && (want=="  " || index(want, " " $10 " ")) {n=split($2,a,":"); print a[n]}' \

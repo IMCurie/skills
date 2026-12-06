@@ -20,8 +20,13 @@ PY_SRC='{{PY_SRC}}'
 PY_UNPACK='{{PY_UNPACK}}'         # 容器内解包 Python 代码用 tar 还是 python3
 API_PORT=${API_PORT:-{{API_PORT}}}
 WAIT=${WAIT:-3}                   # 重启后等几秒再判断存活
-DB_NAME='{{DB_NAME}}'             # {{B_NAME}} 本机 MySQL 的库；为空表示本服务不涉及数据库
-DB_TABLES='{{DB_TABLES}}'         # 本服务的表，写操作只允许动这些表
+DB_VIA='{{DB_VIA}}'               # host（在 {{B_NAME}} 宿主机执行）或 pod（在目标 Pod 容器内执行）
+DB_HOST='{{DB_HOST}}'             # MySQL 地址；为空走默认配置
+DB_PORT='{{DB_PORT}}'             # MySQL 端口；为空走默认端口
+DB_USER='{{DB_USER}}'             # MySQL 用户；为空走 ~/.my.cnf 或默认用户
+DB_PASS_CMD={{DB_PASS_CMD_SH}}    # 动态取密码命令（在 DB_VIA 对应环境执行）；为空走 ~/.my.cnf 或免密
+DB_NAME='{{DB_NAME}}'             # MySQL 库名；为空表示本服务不涉及数据库
+DB_TABLES='{{DB_TABLES}}'         # 本服务的表（不含迁移元表），写操作只允许动这些表
 DB_SEED='{{DB_SEED}}'
 DB_MOCK_DIR='{{DB_MOCK_DIR}}'
 # ====================
@@ -305,9 +310,33 @@ api_cmd() {
 # ---------- 数据库 ----------
 DB_SNAP_DIR='$HOME/.remote-ops/db-snapshots/{{SERVICE_SLUG}}'   # 快照存在 {{B_NAME}} 上，由远端 shell 展开
 DB_OUT_MAX=20000
+DB_POD=""
 
 need_db() { [[ -n $DB_NAME ]] || die "本服务不涉及数据库。需要时先跑 ops-doctor 确定本服务的表，再用 ops-skill-gen 重新生成"; }
-dbq() { rsh mysql "$@"; }   # 凭据来自 {{B_NAME}} 上的 ~/.my.cnf；stdin 透传（导入 SQL 文件）
+ensure_db_pod() {
+  [[ $DB_VIA == pod && -z $DB_POD ]] || return 0
+  [[ -n ${PODS+x} ]] || find_pods
+  DB_POD=${PODS[0]}
+}
+# 单行 POSIX sh 包装：按需执行 DB_PASS_CMD 设置 MYSQL_PWD（不占 stdin），再 exec mysql / mysqldump
+MYSQL_SH='p=""; [ -n "$1" ] && { p=$(sh -c "$1" </dev/null) || exit 1; MYSQL_PWD=$(printf "%s\n" "$p" | head -n 1 | tr -d "\r\n"); export MYSQL_PWD; }; shift; exec mysql "$@"'
+DUMP_SH='p=""; [ -n "$1" ] && { p=$(sh -c "$1" </dev/null) || exit 1; MYSQL_PWD=$(printf "%s\n" "$p" | head -n 1 | tr -d "\r\n"); export MYSQL_PWD; }; shift; cs=$(mysqldump --help 2>/dev/null | grep -q column-statistics && echo --column-statistics=0); exec mysqldump $cs --single-transaction --no-tablespaces --skip-comments "$@"'
+
+# 生成在 {{B_NAME}} 上执行的数据库命令（按 DB_VIA 走宿主机或 kubectl exec 进容器），stdin/stdout 透传
+db_b_cmd() {
+  local sh_body=$1; shift
+  local args=()
+  [[ -n $DB_HOST ]] && args+=(-h "$DB_HOST")
+  [[ -n $DB_PORT ]] && args+=(-P "$DB_PORT")
+  [[ -n $DB_USER ]] && args+=(-u "$DB_USER")
+  args+=("$@")
+  if [[ $DB_VIA == pod ]]; then
+    printf '%q ' kubectl -n "$NS" exec --quiet -i "$DB_POD" ${C_OPT[@]+"${C_OPT[@]}"} -- sh -c "$sh_body" sh "$DB_PASS_CMD" "${args[@]}"
+  else
+    printf '%q ' sh -c "$sh_body" sh "$DB_PASS_CMD" "${args[@]}"
+  fi
+}
+dbq() { "${SSH[@]}" "$(db_b_cmd "$MYSQL_SH" "$@")"; }
 in_list() { local t out=""; for t in $DB_TABLES; do out+="${out:+,}'$t'"; done; echo "$out"; }
 print_capped() {
   printf '%s\n' "${1:0:$DB_OUT_MAX}"
@@ -316,7 +345,7 @@ print_capped() {
 
 # 只读查询：只接受一条 SELECT / SHOW / DESCRIBE / EXPLAIN / WITH，在只读事务里执行
 db_query() {
-  need_db
+  need_db; ensure_db_pod
   local sql=${1:-} kw out rc=0
   [[ -n $sql ]] || die "用法: $0 db \"SELECT … LIMIT 20\""
   sql=$(sed -E 's/[[:space:]]*;[[:space:]]*$//' <<<"$sql")
@@ -326,19 +355,18 @@ db_query() {
     SELECT|SHOW|DESC|DESCRIBE|EXPLAIN|WITH) ;;
     *) die "db 只做只读查询。导入数据用 db-mock，清空重来用 db-reset" ;;
   esac
-  out=$(dbq --table "$DB_NAME" -e "SET SESSION TRANSACTION READ ONLY; START TRANSACTION READ ONLY; $sql; ROLLBACK" 2>&1) || rc=$?
+  out=$(dbq --table "$DB_NAME" -e "SET SESSION TRANSACTION READ ONLY; START TRANSACTION READ ONLY; $sql; ROLLBACK" </dev/null 2>&1) || rc=$?
   print_capped "$out"
   return $rc
 }
 
 db_tables() {
-  need_db
+  need_db; ensure_db_pod
   local t sql="" fk
   for t in $DB_TABLES; do sql+="${sql:+ UNION ALL }SELECT '$t' AS 表, COUNT(*) AS 行数 FROM \`$t\`"; done
-  dbq --table "$DB_NAME" -e "$sql"
-  fk=$(dbq -N "$DB_NAME" -e "SELECT CONCAT(table_name,'.',column_name,' -> ',referenced_table_name) FROM information_schema.key_column_usage
-        WHERE table_schema='$DB_NAME' AND referenced_table_name IN ($(in_list)) AND table_name NOT IN ($(in_list))")
-  [[ -z $fk ]] || log "注意：其他服务的表有外键指向本服务的表，清空本服务的表会让它们失去关联：$fk"
+  dbq --table "$DB_NAME" -e "$sql" </dev/null
+  fk=$(dbq -N "$DB_NAME" -e "SELECT CONCAT(table_schema,'.',table_name,'.',column_name,' -> ',referenced_table_name) FROM information_schema.key_column_usage WHERE referenced_table_schema='$DB_NAME' AND referenced_table_name IN ($(in_list)) AND NOT (table_schema='$DB_NAME' AND table_name IN ($(in_list)))" </dev/null)
+  [[ -z $fk ]] || log "注意：其他服务或其他库的表有外键指向本服务的表，清空本服务的表会让它们失去关联：$fk"
 }
 
 # SQL 文件里会被写的表必须都是本服务的表
@@ -361,39 +389,40 @@ check_sql_file() {
 }
 
 db_snapshot() {  # 参数：快照名
-  need_db
-  local name f
+  need_db; ensure_db_pod
+  local name f dump_cmd
   name=$(tr -c 'A-Za-z0-9_-' '_' <<<"${1:-manual}" | sed 's/_*$//')
   f="$DB_SNAP_DIR/$(date +%Y%m%d-%H%M%S)-$name.sql"
   log "[$DB_NAME] 快照本服务的表"
-  # mysqldump 8.0 连 5.7 服务端时要关掉列统计；5.7 的 mysqldump 不认识这个选项，所以按需加
+  # shellcheck disable=SC2086  # DB_TABLES 按空格拆成表名参数
+  dump_cmd=$(db_b_cmd "$DUMP_SH" "$DB_NAME" $DB_TABLES)
   # shellcheck disable=SC2029  # 故意在远端展开 $HOME
-  "${SSH[@]}" "cs=\$(mysqldump --help 2>/dev/null | grep -q column-statistics && echo --column-statistics=0); mkdir -p $DB_SNAP_DIR \
-    && mysqldump \$cs --single-transaction --no-tablespaces --skip-comments $(printf '%q ' "$DB_NAME" $DB_TABLES) > $f \
+  "${SSH[@]}" "mkdir -p $DB_SNAP_DIR && { $dump_cmd </dev/null > $f || { rm -f $f; exit 1; }; } \
     && ls -1t $DB_SNAP_DIR/*.sql | tail -n +21 | xargs -r rm -f && ls -lh $f | awk '{print \$5, \$9}'"
 }
 
 db_snapshots() { need_db; "${SSH[@]}" "ls -1t $DB_SNAP_DIR/*.sql 2>/dev/null | head -20" || true; }
 
 db_restore() {  # 参数：快照文件名的一部分（默认最近一个）
-  need_db
-  local f
+  need_db; ensure_db_pod
+  local f restore_cmd
   f=$("${SSH[@]}" "ls -1t $DB_SNAP_DIR/*.sql 2>/dev/null | grep -F -- $(printf '%q' "${1:-.sql}") | grep -v before-restore | head -1") || true
   [[ -n $f ]] || die "没有找到快照${1:+（匹配 $1）}。$0 db-snapshots 看全部快照"
   db_snapshot before-restore
   log "[$DB_NAME] 恢复快照 $f"
-  "${SSH[@]}" "mysql $(printf '%q' "$DB_NAME") < $(printf '%q' "$f")"
+  restore_cmd=$(db_b_cmd "$MYSQL_SH" "$DB_NAME")
+  "${SSH[@]}" "$restore_cmd < $(printf '%q' "$f")"
   db_tables
 }
 
 db_reset() {
-  need_db
+  need_db; ensure_db_pod
   [[ -z $DB_SEED ]] || check_sql_file "$DB_SEED"
   db_snapshot before-reset
   log "[$DB_NAME] 清空本服务的表：$DB_TABLES"
   local t sql="SET FOREIGN_KEY_CHECKS=0;"
   for t in $DB_TABLES; do sql+=" TRUNCATE TABLE \`$t\`;"; done
-  dbq "$DB_NAME" -e "$sql SET FOREIGN_KEY_CHECKS=1;"
+  dbq "$DB_NAME" -e "$sql SET FOREIGN_KEY_CHECKS=1;" </dev/null
   if [[ -n $DB_SEED ]]; then
     log "[$DB_NAME] 导入种子数据 $DB_SEED"
     dbq "$DB_NAME" < "$DB_SEED" || die "导入失败（上面是 MySQL 的报错），表已清空。恢复到清空之前：$0 db-restore before-reset"
@@ -408,6 +437,7 @@ db_mock() {  # 参数：repo 里的 SQL 文件
     echo "可用的 mock 数据：$(ls -1 ${DB_MOCK_DIR:+"$DB_MOCK_DIR"/*.sql} ${DB_SEED:+"$DB_SEED"} 2>/dev/null | tr '\n' ' ')"
     echo "用法: $0 db-mock <文件>"; return 0
   fi
+  ensure_db_pod
   check_sql_file "$f"
   db_snapshot "before-mock-$(basename "$f" .sql)"
   log "[$DB_NAME] 导入 $f"

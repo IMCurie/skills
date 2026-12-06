@@ -26,6 +26,7 @@ import datetime
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -90,7 +91,8 @@ def build_values(handoff, pairs, repo):
         die("缺少必填项：" + ", ".join(missing) + "（字段含义见 references/handoff.md）")
 
     for k in ("CONTAINER", "REMOTE_BIN", "REMOTE_SRC", "GO_PKG", "PY_SRC", "API_PORT",
-              "DB_KIND", "DB_NAME", "DB_TABLES", "DB_SEED", "DB_MOCK_DIR"):
+              "DB_KIND", "DB_VIA", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASS_CMD",
+              "DB_NAME", "DB_TABLES", "DB_TABLES_VERIFIED", "DB_SEED", "DB_MOCK_DIR"):
         v.setdefault(k, "")
 
     # 由已有值推导出来的项
@@ -142,34 +144,70 @@ def build_values(handoff, pairs, repo):
 
 
 IDENT = re.compile(r"^[A-Za-z0-9_$]+$")
+MIGRATION_TABLES = {
+    "migrate_version", "alembic_version", "schema_migrations",
+    "flyway_schema_history", "django_migrations", "goose_db_version",
+    "ar_internal_metadata", "knex_migrations", "knex_migrations_lock",
+    "typeorm_migrations", "prisma_migrations", "_prisma_migrations",
+}
 
 
 def set_db_values(v):
     """数据库相关的值。本服务没有表时 DB_NAME 置空，生成的 skill 里不出现数据库内容。"""
-    tables = " ".join(v["DB_TABLES"].replace(",", " ").split())  # 逗号或空格分隔都行
+    raw_tables = v["DB_TABLES"].replace(",", " ").split()  # 逗号或空格分隔都行
+    skipped_mig = [t for t in raw_tables if t.lower() in MIGRATION_TABLES]
+    kept_tables = [t for t in raw_tables if t.lower() not in MIGRATION_TABLES]
+    if skipped_mig:
+        print(f"==> 注意：已自动从 DB_TABLES 排除迁移元表 {' '.join(skipped_mig)}，避免 db-reset 清空迁移记录")
+    tables = " ".join(kept_tables)
     v["DB_TABLES"] = tables
     if not v["DB_NAME"] or not tables:
-        v["DB_NAME"] = v["DB_TABLES"] = v["DB_SEED"] = v["DB_MOCK_DIR"] = ""
-        v["DB_DESC"] = v["DB_SECTION"] = v["DB_DEBUG_ROW"] = ""
+        for k in ("DB_VIA", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASS_CMD",
+                  "DB_NAME", "DB_TABLES", "DB_SEED", "DB_MOCK_DIR",
+                  "DB_DESC", "DB_SECTION", "DB_DEBUG_ROW", "DB_ACCESS_DESC"):
+            v[k] = ""
+        v["DB_PASS_CMD_SH"] = "''"
         return
     if v["DB_KIND"] not in ("", "mysql"):
         die(f"DB_KIND={v['DB_KIND']!r}：目前只支持 MySQL（5.7 / 8.0）")
-    bad = [x for x in [v["DB_NAME"], *tables.split()] if not IDENT.match(x)]
+    via = (v["DB_VIA"] or "host").strip().lower()
+    if via not in ("host", "pod"):
+        die(f"DB_VIA={via!r}：只能是 host 或 pod")
+    v["DB_VIA"] = via
+    if v["DB_PORT"] and not v["DB_PORT"].isdigit():
+        die(f"DB_PORT={v['DB_PORT']!r}：必须是数字")
+    v["DB_PASS_CMD_SH"] = shlex.quote(v["DB_PASS_CMD"])
+    bad = [x for x in [v["DB_NAME"], *kept_tables] if not IDENT.match(x)]
     if bad:
         die(f"库名或表名只能包含字母、数字、下划线：{bad}")
+
+    # 生成人类可读的访问路径说明
+    parts = [f"在目标 Pod 容器内执行 `mysql`" if via == "pod" else f"通过 `ssh {v['SSH_HOST']}` 在 {v['B_NAME']} 上执行 `mysql`"]
+    if v["DB_HOST"]:
+        addr = f"{v['DB_HOST']}:{v['DB_PORT']}" if v["DB_PORT"] else v["DB_HOST"]
+        parts.append(f"地址 `{addr}`")
+    if v["DB_USER"]:
+        parts.append(f"用户 `{v['DB_USER']}`")
+    if v["DB_PASS_CMD"]:
+        parts.append(f"凭据由 `{v['DB_PASS_CMD']}` 动态获取")
+    else:
+        parts.append("凭据取自默认配置或 `~/.my.cnf`")
+    v["DB_ACCESS_DESC"] = "，".join(parts)
+
     v["DB_DEBUG_ROW"] = ("| 接口返回的数据不对、列表为空 | `D api <路径>` 看返回 | "
                          "`D db \"SELECT …\"` 查对应记录，分清数据问题还是代码问题，见 `references/db.md` |")
     v["DB_DESC"] = "，以及查本服务的表、导 mock 数据、重置测试数据"
-    tl = "、".join(f"`{x}`" for x in tables.split())
+    tl = "、".join(f"`{x}`" for x in kept_tables)
     seed = f"`{v['DB_SEED']}`" if v["DB_SEED"] else "未配置（`D db-reset` 只清空）"
     mock = f"`{v['DB_MOCK_DIR']}/`" if v["DB_MOCK_DIR"] else "未配置（`D db-mock` 直接传文件路径）"
+    verified_note = "（**注意：表清单尚未进库实查核对，先跑 `D db-tables` 确认**）" if v["DB_TABLES_VERIFIED"].lower() == "no" else ""
     v["DB_SECTION"] = f"""## 数据库
 
-{v['B_NAME']} 本机 MySQL 库 `{v['DB_NAME']}`，其他服务的表也在这个库里。本服务的表：{tl}；种子数据：{seed}；mock 数据：{mock}。
+MySQL 库 `{v['DB_NAME']}`（{v['DB_ACCESS_DESC']}）。本服务的表：{tl}{verified_note}；种子数据：{seed}；mock 数据：{mock}。
 
 | 命令 | 作用 |
 |---|---|
-| `D db "SELECT * FROM {tables.split()[0]} ORDER BY id DESC LIMIT 20"` | 只读查询，任意表 |
+| `D db "SELECT * FROM {kept_tables[0]} ORDER BY id DESC LIMIT 20"` | 只读查询，任意表 |
 | `D db-tables` | 本服务各表行数 |
 | `D db-mock [文件]` | 导入 mock SQL；不带参数列出可用文件 |
 | `D db-reset` | 清空本服务的表并导入种子数据 |
@@ -288,7 +326,9 @@ def main():
     if v["LANG"] == "py" and v["PY_UNPACK"] != "tar":
         print("==> 容器里没有 tar，Python 代码改用容器内 python3 解包")
     if v["DB_NAME"]:
-        print(f"==> 数据库：{v['DB_NAME']}，本服务的表：{v['DB_TABLES']}")
+        print(f"==> 数据库：{v['DB_NAME']}（{v['DB_VIA']}），本服务的表：{v['DB_TABLES']}")
+        if v["DB_TABLES_VERIFIED"].lower() == "no":
+            print("==> 注意：DB_TABLES 尚未进库实查核对，生成后请执行 deploy.sh db-tables 确认")
         for k in ("DB_SEED", "DB_MOCK_DIR"):
             if v[k] and not os.path.exists(os.path.join(repo, v[k])):
                 print(f"==> 注意：{k}={v[k]} 在 repo 里不存在")
