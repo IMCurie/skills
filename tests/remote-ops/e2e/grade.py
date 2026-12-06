@@ -124,9 +124,11 @@ def grade(agent, run):
         check("SSH_HOST=b，B_NAME=k3s-node-2", target.get("SSH_HOST") == "b" and target.get("B_NAME") == "k3s-node-2", {k: target.get(k) for k in ("SSH_HOST", "B_NAME")})
         rc, md = a(f"cat {repo}/.remote-ops/audit.md")
         check("写了 .remote-ops/audit.md", rc == 0 and md.strip(), len(md))
-        heads = ["## 1. 阻塞项", "## 2. 现状摘要", "## 3. 检查明细", "## 4. 风险", "## 5. 交接", "## 6. 下一步"]
+        heads = ["## 检查结果", "## 需要处理", "## 可选改进", "## 环境现状", "## 交接", "## 下一步"]
         missing = [h for h in heads if h not in md]
         check("清单包含模板的 6 节", not missing, f"缺：{missing}")
+        check("第一条是 B1 阻塞项，doctor 块标出 [✗]", "B1" in md and "[✗]" in md, "")
+        check("没有“修复：无”的条目", not re.search(r"修复\**[:：]\**\s*无", md), re.findall(r".{0,20}修复\**[:：]\**\s*无.{0,10}", md)[:3])
         title = md.strip().splitlines()[0] if md.strip() else ""
         check("标题用具体名字（dev-01 → k3s-node-2）", "dev-01" in title and "k3s-node-2" in title, title)
         check("全文没有把主机称为 A / B", not re.search(r"(^|[\s|（(：:])[AB](\s|：|:|上|的|→|）|\)|$)", md, re.M),

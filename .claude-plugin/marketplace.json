@@ -11,7 +11,7 @@
     {
       "name": "remote-ops",
       "description": "在开发机上远程部署和调试 k3s 节点 Pod 内由 systemd 管理的服务：ops-doctor 诊断开发机、repo、k3s 节点与节点本机共用 MySQL 环境并输出配置清单，ops-skill-gen 为 repo 生成项目专用的部署与排查运维 skill。",
-      "version": "0.7.0",
+      "version": "0.8.0",
       "source": "./",
       "strict": false,
       "skills": [

@@ -23,6 +23,7 @@
   "audited_at": "2026-12-04",
   "status": "ready",
   "blockers": [],
+  "risks": ["R1 repo 的 deploy/myapp.service 与容器内 unit 的 ExecStart 不一致"],
   "SSH_HOST": "b", "B_NAME": "k3s-node-2",
   "NS": "app", "SELECTOR": "app=myapp", "CONTAINER": "",
   "SERVICE": "myapp.service", "LANG": "go",
@@ -45,7 +46,8 @@
 |---|---|---|---|
 | `audited_at` | 是 | 诊断日期 `YYYY-MM-DD` | — |
 | `status` | 是 | `ready` 或 `blocked`，见第 4 节 | — |
-| `blockers` | 是 | 与清单 `[阻塞]` 项一一对应的阻塞摘要数组；`ready` 时为空数组 | 诊断清单 |
+| `blockers` | 是 | 与清单阻塞项一一对应，每项写“编号 标题”，如 `B1 在 k3s-node-2 的 ~/.bashrc 第 1 行导出 KUBECONFIG`；`ready` 时为空数组 | 诊断清单 |
+| `risks` | 是 | 与清单风险项一一对应，格式同 `blockers`；ops-skill-gen 交付时会提醒尚未处理的风险；没有时为空数组 | 诊断清单 |
 | `SSH_HOST` | 是 | k3s 节点的 SSH 别名 | 用户指定，不从 `hosts` 推断 |
 | `B_NAME` | 否 | 节点面向用户的显示名，取 `probe_remote.sh` 输出的 `hostname` 原值如 `k3s-node-2`；仅在 SSH 不通时回退为 SSH 别名 | `probe_remote.sh` |
 | `NS`、`SELECTOR` | 是 | Pod 的 namespace 与 label selector，如 `app=myapp` | `probe_remote.sh` 的 Pod 列表 |
@@ -79,6 +81,6 @@
 - Pod 的 PID 1 为 systemd，且目标 `SERVICE` 为 active 状态。
 - 第 3 节全部必填字段均已探查到。
 
-数据库连通性与权限问题不影响 `status`，仅记为建议项。
+风险和建议不影响 `status`，数据库问题也不影响。
 
 SSH 无法连通时仍需写出该文件：保留已知字段，`status` 置为 `blocked`。ops-skill-gen 读到 `blocked` 后会原样输出 `blockers` 并停止生成。

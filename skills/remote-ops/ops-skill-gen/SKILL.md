@@ -15,7 +15,7 @@ compatibility: 开发机和 k3s 节点均为 Linux。开发机需要 bash、ssh�
 | 情况 | 处理 |
 |---|---|
 | 交接文件 `status` 为 `ready` | 直接使用，进入第 2 步 |
-| 交接文件 `status` 为 `blocked` | 原样列出 `blockers`，建议修好后重跑 ops-doctor，到此为止 |
+| 交接文件 `status` 为 `blocked` | 按第 4 节的“未生成”格式回复，到此为止 |
 | 没有交接文件 | 建议先跑 ops-doctor；用户明确只要快速生成时，做下面的最小探查 |
 | 用户说目标变了 | 以用户说的为准，生成时用 `--set KEY=VALUE` 覆盖 |
 
@@ -62,17 +62,42 @@ ssh <SSH_HOST> "bash -s -- <NS> <pod> <SERVICE> [CONTAINER]" < <skill-dir>/scrip
 
 ## 4. 交付
 
-用用户的语言回复，照这个示例写，只有这几行；同一轮还跑了 ops-doctor 时，诊断摘要放在前面：
+用用户的语言回复，照下面的示例写；同一轮还跑了 ops-doctor 时，诊断摘要放在前面。
+
+- 第一行是结论：`**已生成**`、`**已更新**`（重新生成）或 `**未生成**`，接自检通过数。
+- 自检每条命令一行，用 `[✓]` 通过、`[✗]` 失败、`[–]` 不适用。
+- “怎么用”每行一句话，用户照着说就行。
+- “还没处理”逐条列出交接文件 `risks` 里的风险，没有时去掉这一节；部署路径临时（`PERSISTENT=no`）时加一条“Pod 重建后线上回到镜像版本，需重新部署”。
 
 ```markdown
 **已生成** `.agents/skills/myapp-ops/` — 只读自检 2/2 通过，已链接到 `.claude/skills/`。
 
-- 目标：k3s-node-2（ssh `b`）· `app` / `app=myapp` · `myapp.service` · `/usr/local/bin/myapp`，临时路径
-- 自检：`status` → 2 个副本 active，NRestarts 0 · `api /` → `HTTP/1.1 200 OK` · `db-tables` → 不涉及数据库
+目标：k3s-node-2（ssh `b`）· `app` / `app=myapp`，2 个副本 · `myapp.service` → `/usr/local/bin/myapp`
 
-**怎么用**：说“部署”（或只输入 myapp-ops）部署当前工作区，含未提交和未跟踪的改动；“部署 xx 分支”部署该分支最新提交；也可以说“回滚”“看看最近的报错”“调一下 /xxx 接口”“查一下为什么 xx”。
+[✓] `D status`     2 个副本 active，NRestarts 0
+[✓] `D api /`      HTTP/1.1 200 OK
+[–] `D db-tables`  不涉及数据库
 
-**建议**：把 `.remote-ops/` 和 `dist/` 加进 .gitignore；部署路径是临时的，Pod 重建后线上会回到镜像版本，需要重新部署。
+**怎么用**
+- “部署”：部署当前工作区，含未提交和未跟踪的改动
+- “部署 xx 分支”：部署该分支的最新提交
+- “回滚”“看看最近的报错”“调一下 /xxx 接口”“查一下为什么 xx”
+
+**还没处理**
+- R1 repo 的 deploy/myapp.service 与容器内 unit 的 ExecStart 不一致
+- Pod 重建后线上回到镜像版本，需重新部署
+
+建议把 `.remote-ops/` 和 `dist/` 加进 .gitignore。
 ```
 
-没有链接时去掉“已链接到…”；部署路径持久时去掉建议里的第二句。
+没有链接时去掉“已链接到…”。
+
+交接文件为 `blocked` 时：
+
+```markdown
+**未生成** — 诊断时还有 1 个阻塞项，生成的 skill 跑不通。
+
+- B1 在 k3s-node-2 的 ~/.bashrc 第 1 行导出 KUBECONFIG
+
+修复命令见 `.remote-ops/audit.md`。修好后说“重新检查部署环境”，结论变成就绪后再生成。
+```

@@ -140,6 +140,12 @@ def build_values(handoff, pairs, repo):
         v["PERSISTENCE_NOTE"] = (f"部署目标在容器可写层，Pod 重建、更新 Deployment 或 {v['B_NAME']} 重启后"
                                  "会恢复为镜像版本，需要重新部署")
     set_db_values(v)
+    # 诊断时记录、尚未处理的风险写进生成的 skill，部署和排查时能看到，例如“部署后还要重启另一个服务”
+    risks = [str(r) for r in handoff.get("risks") or [] if str(r).strip()]
+    v["RISKS_SECTION"] = ("\n## 已知风险\n\n"
+                          f"诊断（{handoff.get('audited_at', '日期未知')}）时记录、尚未处理。做相关操作前先对照，涉及时告诉用户；"
+                          "风险已处理时，重新诊断并生成本 skill 即可去掉这一节。\n\n"
+                          + "".join(f"- {r}\n" for r in risks)) if risks else ""
     return v
 
 

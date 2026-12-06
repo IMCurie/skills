@@ -14,7 +14,7 @@
 
 | skill | 作用 | 产出 |
 |---|---|---|
-| `ops-doctor` | 只读探查 A、当前 repo、B 和目标 Pod，对照推荐基线给出“就绪 / 阻塞 / 建议 / 风险”清单 | `.remote-ops/audit.md`（清单）、`.remote-ops/target.json`（交接文件） |
+| `ops-doctor` | 只读探查 A、当前 repo、B 和目标 Pod，对照推荐基线给出结论（就绪 / 阻塞）和分级清单（阻塞 / 风险 / 建议） | `.remote-ops/audit.md`（清单）、`.remote-ops/target.json`（交接文件） |
 | `ops-skill-gen` | 读交接文件，为当前 repo 生成项目专用的运维 skill（部署 + 排查） | `.agents/skills/<服务名>-ops/` |
 
 两个 skill 都不会修改 AGENTS.md、CLAUDE.md 这类 Agent 指令文件。
@@ -42,7 +42,7 @@ B：192.168.1.20，登录用户 ops（或者 ssh 别名 b）
 服务：myapp.service（不确定可以不写）
 ```
 
-只有 B 的 SSH 地址是必需的，Pod、服务、容器、入口都由 Agent 探查。`~/.ssh/config` 里配了 B 的别名也要说出来：Agent 分不清 config 里哪台是 B，没给就会先问你。按清单里的 `[阻塞]` 项逐个修复，然后再诊断一次，直到结论是 `[就绪]`。
+只有 B 的 SSH 地址是必需的，Pod、服务、容器、入口都由 Agent 探查。`~/.ssh/config` 里配了 B 的别名也要说出来：Agent 分不清 config 里哪台是 B，没给就会先问你。Agent 回复一份不超过 20 行的摘要：第一行是结论，接着是每个检查范围一行的 `[✓] [!] [✗]` 状态，再列出要处理的阻塞和风险。按阻塞项（`B1`、`B2`…）逐个修复，然后再诊断一次，直到结论是**就绪**。风险项（`R1`…）不挡生成，会写进生成的 skill，部署和排查时提醒。完整清单在 `.remote-ops/audit.md`。
 
 **2. 生成。** “为这个 repo 生成运维 skill。”
 

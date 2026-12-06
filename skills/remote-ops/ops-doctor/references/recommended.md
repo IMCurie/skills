@@ -26,7 +26,7 @@
 
 按对 Agent 闭环（改代码 → 本地检查 → 编译、上传、重启 → 看日志、调接口）的作用分三档。只推荐能让闭环跑通或少跑远程往返的工具。
 
-### 2.1 必需：缺失即 `[阻塞]`
+### 2.1 必需：缺失即阻塞
 
 生成器和生成的 `deploy.sh` 在本机实际调用这些工具，缺一项闭环就跑不通。
 
@@ -39,7 +39,9 @@
 | go | Go repo | 本机交叉编译；版本不低于 `go.mod` 的 `go` 指令，有 `toolchain` 指令时以其为准 |
 | tar | Python repo | 打包源码流式推入容器 |
 
-### 2.2 提效：缺失记为 `[建议]`
+### 2.2 提效：缺失记为建议
+
+只报“适用”列与 repo 语言匹配的工具。
 
 | 工具 | 适用 | 如何提效 |
 |---|---|---|
@@ -91,7 +93,7 @@ Host b
 关键选项说明：
 
 - `BatchMode yes`：需要交互输入时直接报错退出，避免弹出提示卡死 Agent。
-- `ControlMaster` 与 `ControlPersist`：复用 SSH 连接，省去重复握手。`deploy.sh` 已自带，配在这里让手写的 ssh 也受益。
+- `ControlMaster` 与 `ControlPersist`：复用 SSH 连接，省去重复握手。`deploy.sh` 已自带，配在这里让手写的 ssh 也受益。`ssh -G` 会把 `10m` 显示为 `600`，两者等价；已配置复用即视为就绪，不必报。
 
 用 `ssh -G <别名>` 核对生效配置，探查脚本的 `host[<SSH_HOST>]` 行即来自该命令；行尾注明"~/.ssh/config 中没有这个 Host"时，说明尚未为节点配置别名。
 
@@ -169,41 +171,60 @@ Go 项目需将 `/usr/local/go/bin` 与 `$HOME/go/bin` 加入 `PATH`。
      - 诊断时直接读取容器内的服务配置、初始化脚本和平台凭据工具，把地址、端口、用户和取密命令写入 `DB_HOST`、`DB_PORT`、`DB_USER`、`DB_PASS_CMD`；`deploy.sh` 执行时在容器内通过 `MYSQL_PWD` 动态注入密码，快照流式写回宿主机 `~/.remote-ops/db-snapshots/`。
    - **权限要求**：只读查询需要 `SELECT`；mock 与重置需要 `INSERT, UPDATE, DELETE, DROP`，其中 `TRUNCATE` 依赖 `DROP` 权限。可从 `probe_db.sh` 的 `grant:` 行确认。
    - **验证**：`probe_db.sh`（宿主机或 `--pod` 模式）能成功列出目标库表，或生成后执行 `$D db-tables` 正常返回行数。
-   - 所有数据库问题均不影响部署，记为建议项，不计入阻塞项。
+   - 数据库问题不影响部署，不计入阻塞项；级别见第 5.2 节。
 
 ## 5. 判断规则
 
-| 探查情况 | 影响 | 推荐处理 |
-|---|---|---|
-| Pod 的 `pid1` 不是 systemd | systemctl 方案失效；服务即 PID 1，重启会重建容器并丢失可写层改动 | 在清单开头明确说明并列为阻塞项；替代方案为代码挂载 hostPath / PVC 卷配合 `kubectl rollout restart`，或重建镜像 |
-| 部署路径挂载在 hostPath / PVC 卷 | 替换产物在 Pod 重建后依然保留 | 标注"持久"，也可直接写节点宿主机对应目录 |
-| 部署路径挂载在 `/` overlay | 改动位于容器可写层，Pod 重建后丢失 | 标注"临时"，提示 Pod 重建后重跑 `deploy.sh`，代码稳定后打入镜像 |
-| 容器缺少 `tar` | Python 代码无法用 tar 解包 | `HAS_TAR` 写 `no`，生成的 `deploy.sh` 自动改用容器内 python3 解包 |
-| 容器缺少 `sh` | 所有 `kubectl exec ... sh -c` 不可用 | 极少见，提示需调整部署方案 |
-| 节点或容器架构为 `aarch64` | Go 默认交叉编译产物为 `amd64` | 设置 `GOARCH=arm64` |
-| `cgo_files > 0` 或存在 `cgo_deps` | 无法以 `CGO_ENABLED=0` 静态编译 | 列为风险，提示在与容器 `libc` 一致的环境编译 |
-| 本机 python3 小版本与容器 `python3_version` 不一致 | 本地语法检查结果不完全可信 | 建议在本机用同版本 Python 建 `.venv` |
-| `go.mod` 要求版本高于本机 go | 编译失败或触发自动下载工具链 | 建议升级本机 Go |
-| `replicas > 1` 或 `SELECTOR` 命中多个 Pod | 需同步替换全部副本 | `deploy.sh` 并行处理全部副本，在清单中提醒 |
-| `container_count > 1` | `kubectl exec` 必须显式指定容器 | 填写 `CONTAINER` 字段 |
-| unit 中 `User=` 非 root | 新写入文件需对该用户可读可执行 | 提醒核对目标路径文件权限 |
-| repo 存在 `*.service` 文件 | 可与容器内 unit 对照 | `ExecStart` 或路径不一致时明确指出 |
-| repo 已有 `deploy.sh` 或已有运维 skill | 与新生成的 skill 功能重叠 | 说明差异，由用户决定是否保留 |
-| `AGENTS.md` / `CLAUDE.md` 含部署说明 | 可能与生成的运维 skill 冲突 | 列入风险由用户决定，本插件不修改这些文件 |
-| 本机非 Linux，如 Darwin / MINGW | 本插件仅适配 Linux，未兼容其他系统工具差异 | 列为建议项，提醒换用 Linux、虚拟机或 WSL2，不阻塞生成 |
-| 无表名线索、`sql_files` 与 `db_drivers` | 本服务不涉及数据库 | `DB_TABLES` 写 `[]`，清单注明"本服务不涉及数据库"，生成物不含数据库命令 |
-| 库中有前缀相似但 repo 未引用的表 | 可能是废弃表或其他服务的表 | 不直接写入 `DB_TABLES`，列出请用户确认 |
-| 宿主机 `db_login: FAILED` 或 `my_cnf: MISSING` | 宿主机侧无法直接连库 | **先转查目标 Pod 容器内**的 `mysql`、配置、初始化脚本和平台凭据工具；容器内可连则改用 `DB_VIA=pod` + `DB_PASS_CMD`。仅当宿主机与容器内都连不上时，才列为建议项并标 `DB_TABLES_VERIFIED=no` |
-| 库中含迁移版本元表（`migrate_version`、`alembic_version`、`schema_migrations` 等） | 放入 `DB_TABLES` 会被 `db-reset` 清空，破坏迁移状态 | **排除在 `DB_TABLES` 之外**，在清单中注明已排除 |
-| 服务自身配置中的 DB 账号登录失败（如密码已改但存量长连接尚在） | 服务重启或断连重连后将连不上库 | 列入风险并说明具体配置文件与报错 |
-| 账号缺 `INSERT` / `DELETE` / `DROP` 权限 | mock 与重置会失败，只读查询正常 | 列为建议项，写明缺失权限交 DBA 处理 |
-| 其他服务或其他库的表存在外键指向本服务表 `fk:` | 清空本服务表会破坏对方关联数据 | 列入风险 |
-| repo 缺少种子数据或 mock SQL 文件 | `db-reset` 仅清空，`db-mock` 无现成文件 | 列为建议项，建议建立 `db/seed.sql` 和 `db/mock/`，内容仅限本服务的表 |
-| SSH 连接失败 | 无法探查节点与 Pod | 免密登录列为首条阻塞项，节点部分标为 `[未探查]`，其余照常输出，`status` 写 `blocked` |
+“级别”列决定条目写在清单哪一节，定义见 `assets/report-template.md` 的“分级”：`阻塞`、`风险`、`建议` 单独成条；`事实` 不成条，写进“环境现状”表。
+
+### 5.1 部署链路
+
+| 探查情况 | 级别 | 影响 | 推荐处理 |
+|---|---|---|---|
+| SSH 连接失败 | 阻塞 | 无法探查节点与 Pod | 列为 B1，节点与 Pod 范围标 `[?]`，其余照常输出，`status` 写 `blocked` |
+| 本机缺第 2.1 节必需工具 | 阻塞 | 生成器或 `deploy.sh` 跑不起来 | 给出第 2.4 节的安装命令 |
+| kubectl 需要 sudo 或失败 | 阻塞 | 所有远程操作不可用 | 按第 4 节第 3 项精准给出缺失步骤 |
+| Pod 的 `pid1` 不是 systemd | 阻塞 | systemctl 方案失效；服务即 PID 1，重启会重建容器并丢失可写层改动 | 结论一句话说明；替代方案为代码挂载 hostPath / PVC 卷配合 `kubectl rollout restart`，或重建镜像 |
+| 找不到目标 Pod 或服务 | 阻塞 | 无法确定部署目标 | 列出候选，请用户指定 |
+| 容器缺少 `sh` | 阻塞 | 所有 `kubectl exec ... sh -c` 不可用 | 极少见，提示需调整部署方案 |
+| 同一代码目录被多个 unit 导入，用户只指定了其中一个 | 风险 | 只重启一个服务时，其余服务继续跑旧代码 | 修复写“部署后执行 `D exec systemctl restart <其余服务>`” |
+| `cgo_files > 0` 或存在 `cgo_deps` | 风险 | 无法以 `CGO_ENABLED=0` 静态编译 | 提示在与容器 `libc` 一致的环境编译 |
+| `go.mod` 要求版本高于本机 go | 风险 | 编译失败或触发自动下载工具链 | 升级本机 Go |
+| unit 中 `User=` 非 root | 风险 | 新写入文件需对该用户可读可执行 | 提醒核对目标路径文件权限 |
+| repo 的 `*.service` 与容器内 unit 的 `ExecStart` 或路径不一致 | 风险 | 按 repo 理解的启动方式与线上不符 | 指出差异，以容器内为准 |
+| repo 已有 `deploy.sh` 或已有运维 skill | 风险 | 与新生成的 skill 功能重叠 | 说明差异，由用户决定是否保留 |
+| `AGENTS.md` / `CLAUDE.md` 含部署说明 | 风险 | 可能与生成的运维 skill 冲突 | 由用户决定，本插件不修改这些文件 |
+| 本机 python3 小版本与容器 `python3_version` 不一致 | 建议 | 本地语法检查结果不完全可信 | 用同版本 Python 建 `.venv` |
+| 本机缺第 2.2 节提效工具（按“适用”列筛选） | 建议 | 本地检查或搜索少一层 | 给出安装命令 |
+| 本机非 Linux，如 Darwin / MINGW | 建议 | 本插件仅适配 Linux | 提醒换用 Linux、虚拟机或 WSL2，不阻塞生成 |
+| 部署路径在 `/` overlay | 事实 | 改动在容器可写层，Pod 重建后丢失 | 环境现状写“临时：Pod 重建后回到镜像版本”；`PERSISTENT=no` |
+| 部署路径在 hostPath / PVC 卷 | 事实 | 替换产物在 Pod 重建后保留 | 环境现状写“持久”；`PERSISTENT=yes` |
+| `replicas > 1` 或 `SELECTOR` 命中多个 Pod | 事实 | 需同步替换全部副本 | `deploy.sh` 并行处理全部副本，环境现状写副本数 |
+| `container_count > 1` | 事实 | `kubectl exec` 必须显式指定容器 | 填写 `CONTAINER` |
+| 节点或容器架构为 `aarch64` | 事实 | Go 默认交叉编译产物为 `amd64` | 设置 `GOARCH=arm64` |
+| 容器缺少 `tar` | 事实 | Python 代码无法用 tar 解包 | `HAS_TAR=no`，`deploy.sh` 自动改用容器内 python3 解包 |
+| `~/.ssh/config` 的生效值已符合第 3.1 节（含单位写法不同但等价，如 `10m` 与 `600`） | — | 无 | 不报 |
+
+### 5.2 数据库
+
+数据库问题都不影响部署，不会是阻塞。
+
+| 探查情况 | 级别 | 影响 | 推荐处理 |
+|---|---|---|---|
+| 服务自身配置中的 DB 账号登录失败（如密码已改但存量长连接尚在） | 风险 | 服务重启或断线重连后连不上库 | 写明配置文件:行号与报错原文，交平台侧或 DBA |
+| 其他服务或其他库的表存在外键指向本服务表 `fk:` | 风险 | 清空本服务表会破坏对方关联数据 | 写明外键，`db-reset` 前告知用户 |
+| 本服务的表被启动脚本或同步任务读取（如同步到网关、注册中心） | 风险 | 清空后下次重启会把空数据同步出去 | 写明触发点；种子数据补齐前不要 `db-reset`，误清后 `D db-restore before-reset` |
+| 宿主机与容器内都找不到可用连接路径 | 建议 | `D db` 系列命令不可用 | `DB_TABLES_VERIFIED=no`，按第 4 节第 4 项给出配置方法 |
+| 账号缺 `INSERT` / `DELETE` / `DROP` 权限 | 建议 | mock 与重置会失败，只读查询正常 | 写明缺失权限交 DBA 处理 |
+| repo 缺少种子数据或 mock SQL 文件 | 建议 | `db-reset` 仅清空，`db-mock` 无现成文件 | 建立 `db/seed.sql` 和 `db/mock/`，内容仅限本服务的表 |
+| 库中有前缀相似但 repo 未引用的表 | 建议 | 可能是废弃表或其他服务的表 | 不写入 `DB_TABLES`，列出请用户确认 |
+| 宿主机 `db_login: FAILED` 或 `my_cnf: MISSING`，但容器内可连 | 事实 | 宿主机侧不能直接连库 | 改用 `DB_VIA=pod` + `DB_PASS_CMD`，环境现状写访问路径；**不要**建议在宿主机建 `~/.my.cnf` |
+| 库中含迁移版本元表（`migrate_version`、`alembic_version`、`schema_migrations` 等） | 事实 | 放入 `DB_TABLES` 会被 `db-reset` 清空，破坏迁移状态 | 排除在 `DB_TABLES` 之外，环境现状注明已排除 |
+| 无表名线索、`sql_files` 与 `db_drivers` | 事实 | 本服务不涉及数据库 | `DB_TABLES` 写 `[]`，doctor 块数据库行写 `[–] 不涉及` |
 
 ## 6. 验证步骤
 
-以下验证命令附在清单末尾：
+以下命令供清单条目的“验证”字段和“下一步”挑选，只放与本次发现相关的，不整段照抄：
 
 ```bash
 ssh <SSH_HOST> hostname                  # 验证免密登录

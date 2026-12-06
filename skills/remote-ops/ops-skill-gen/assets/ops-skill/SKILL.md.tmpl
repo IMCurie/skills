@@ -54,7 +54,7 @@ description: 部署和排查 {{SERVICE}}（{{B_NAME}} 上 k3s Pod 内的 systemd
 - 内容：`f4d25ce feat: /sum 支持负数`，另有 2 个未提交文件（`cmd/myapp/sum.go`、`sum_test.go`）
 - 副本：myapp-7d9f、myapp-qmmj 都是 active，NRestarts 0
 - 验证：`D api /healthz` → 两个副本都返回 200 `ok`；观察 2 分钟，日志没有新报错
-- 提醒：部署路径是临时的，Pod 重建后会回到镜像版本（没有要提醒的就删掉这行）
+- 提醒：部署路径是临时的，Pod 重建后会回到镜像版本（写“已知风险”里与本次部署相关的项和临时路径；都没有就删掉这行）
 ```
 
 部署失败时，脚本已经打印了 `systemctl status` 和最近 100 行日志：
@@ -117,7 +117,7 @@ description: 部署和排查 {{SERVICE}}（{{B_NAME}} 上 k3s Pod 内的 systemd
 
 排查中需要改动线上状态时（重启、回滚、调写接口、写库、部署加了临时日志的代码），先说明要做什么、为什么，用户同意后再执行。
 
-{{DB_SECTION}}
+{{DB_SECTION}}{{RISKS_SECTION}}
 ## 规则
 
 - 只运行会自己退出的命令。要持续观察就隔一会儿再执行一次 `D since`；`logs -f`、`get -w` 这类跟随命令会一直卡住。
