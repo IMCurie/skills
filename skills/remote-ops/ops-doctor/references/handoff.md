@@ -26,13 +26,13 @@
   "risks": ["R1 repo 的 deploy/myapp.service 与容器内 unit 的 ExecStart 不一致"],
   "SSH_HOST": "b", "B_NAME": "k3s-node-2",
   "NS": "app", "SELECTOR": "app=myapp", "CONTAINER": "",
-  "SERVICE": "myapp.service", "LANG": "go",
+  "SERVICE": "myapp.service", "SERVICE_PEERS": [], "LANG": "go",
   "REMOTE_BIN": "/usr/local/bin/myapp", "GO_PKG": "./cmd/myapp",
-  "REMOTE_SRC": "", "PY_SRC": "",
+  "REMOTE_SRC": "", "PY_SRC": "", "PY_BIN": "",
   "GOARCH": "amd64", "B_ARCH": "x86_64", "K3S_VERSION": "k3s version v1.31.4+k3s1",
   "PERSISTENT": "no", "HAS_TAR": "yes",
   "API_PORT": "8080",
-  "DB_KIND": "mysql", "DB_VIA": "host", "DB_HOST": "", "DB_PORT": "", "DB_USER": "", "DB_PASS_CMD": "",
+  "DB_KIND": "mysql", "DB_VIA": "host", "DB_HOST": "", "DB_PORT": "", "DB_SOCKET": "", "DB_USER": "", "DB_PASS_CMD": "",
   "DB_NAME": "appdb", "DB_TABLES": ["myapp_items", "myapp_orders"], "DB_TABLES_VERIFIED": "yes",
   "DB_SEED": "db/seed.sql", "DB_MOCK_DIR": "db/mock"
 }
@@ -52,17 +52,19 @@
 | `B_NAME` | 否 | 节点面向用户的显示名，取 `probe_remote.sh` 输出的 `hostname` 原值如 `k3s-node-2`；仅在 SSH 不通时回退为 SSH 别名 | `probe_remote.sh` |
 | `NS`、`SELECTOR` | 是 | Pod 的 namespace 与 label selector，如 `app=myapp` | `probe_remote.sh` 的 Pod 列表 |
 | `CONTAINER` | 多容器时 | 容器名；单容器写空字符串 | `probe_pod.sh` 的 `container_count` |
-| `SERVICE` | 是 | 容器内 systemd 服务名 | `probe_pod.sh` 的运行中服务 |
+| `SERVICE` | 是 | 容器内主 systemd 服务名 | `probe_pod.sh` 的运行中服务 |
+| `SERVICE_PEERS` | 否 | 与主服务共用同一代码/二进制、部署/回滚/重启时须联动重启的伴随服务名数组（如 `["pluto-rpc.service"]`）；没有时写 `[]` 或空字符串 | `probe_pod.sh` 的运行中服务 |
 | `LANG` | 是 | `go` 或 `py` | `probe_local.sh` 的 Repo 段 |
 | `REMOTE_BIN`、`GO_PKG` | Go 项目 | 容器内二进制路径；本地 main 包路径 | `ExecStart`；`main_pkgs` |
 | `REMOTE_SRC`、`PY_SRC` | Python 项目 | 容器内代码目录；本地源码目录 | `ExecStart` / `WorkingDirectory`；repo 结构 |
+| `PY_BIN` | 否 | Python 项目在本机做语法检查的解释器，默认 `python3`；Python 2 项目填本机 Python 2 路径（如 `python2` 或 `/home/user/.local/python2/bin/python2`） | `probe_local.sh` 与 `probe_pod.sh` 的 `python_version` |
 | `GOARCH` | 是 | `amd64` 或 `arm64`，按容器 `arch` 换算 | `probe_pod.sh` 的 `arch` |
-| `B_ARCH`、`K3S_VERSION` | 是 | 节点 `uname -m` 与 k3s 版本行 | `probe_remote.sh` |
+| `B_ARCH`、`K3S_VERSION` | 是 | 节点 `uname -m` 与 k3s 版本行（`render_ops_skill.py` 据此判断是否启用 `kubectl exec --quiet`） | `probe_remote.sh` |
 | `PERSISTENT` | 是 | 部署路径挂载在卷写 `yes`，在 `/` overlay 写 `no` | `probe_pod.sh` 的 `mount[...]` |
-| `HAS_TAR` | Python 项目 | 容器内有没有 tar：`yes` 或 `no`；没有时用容器内 python3 解包 | `probe_pod.sh` 的 `tool[tar]` |
+| `HAS_TAR` | Python 项目 | 容器内有没有 tar：`yes` 或 `no`；没有时用容器内 python 解包 | `probe_pod.sh` 的 `tool[tar]` |
 | `DB_KIND` | 涉及数据库时 | `mysql`，支持 5.7 与 8.0 | `probe_remote.sh` 或 `probe_pod.sh` |
 | `DB_VIA` | 否 | 执行 `mysql` / `mysqldump` 的位置：`host`（默认，留空等同 `host`，在 k3s 节点宿主机执行）或 `pod`（在目标 Pod 容器内执行） | `probe_remote.sh` / `probe_pod.sh` |
-| `DB_HOST`、`DB_PORT`、`DB_USER` | 否 | MySQL 连接地址、端口与用户名（如 `mysql.cloud.vt`、`3306`、`root`）；留空则走 `mysql` 默认配置 / `~/.my.cnf` | 容器配置、启动脚本或 `probe_db.sh` |
+| `DB_HOST`、`DB_PORT`、`DB_SOCKET`、`DB_USER` | 否 | MySQL 连接地址、端口、Unix socket 路径（如 `/var/run/mysqld/mysql.sock`）与用户名；**走 socket 时填 `DB_SOCKET` 并留空 `DB_HOST`（或填 `localhost`）**，避免传非 localhost `-h` 强制走 TCP | 容器配置、启动脚本或 `probe_db.sh` 的 `socket:` |
 | `DB_PASS_CMD` | 否 | 在 `DB_VIA` 对应环境执行、从 stdout 输出数据库密码的命令（如 `/sf/bin/passwd-tool -user root`）；留空则走 `~/.my.cnf` 或免密 | 容器启动脚本、平台工具或配置文件 |
 | `DB_NAME` | 涉及数据库时 | 本服务使用的 MySQL 库名（共享库或独立库） | `probe_remote.sh` 或 `probe_db.sh` 的 `databases`，多库时对照配置或询问用户 |
 | `DB_TABLES` | 涉及数据库时 | 本服务的业务表名 JSON 数组，写操作仅限这些表（**排除 `migrate_version`、`alembic_version`、`schema_migrations` 等迁移元表**）；不涉及数据库写 `[]` | `probe_db.sh` 实查核对结果 |

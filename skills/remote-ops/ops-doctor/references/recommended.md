@@ -167,8 +167,8 @@ Go 项目需将 `/usr/local/go/bin` 与 `$HOME/go/bin` 加入 `PATH`。
        ```
 
        账号的主机限制须与连接方式匹配：走 socket 对应 `'账号'@'localhost'`，走 TCP `127.0.0.1` 对应 `'账号'@'127.0.0.1'`，否则会报 `Access denied`。
-   - **路径 B：容器内访问（`DB_VIA=pod`）** — 宿主机无 `~/.my.cnf`、无 `sudo`，或数据库域名解析（如 `mysql.cloud.vt`）、平台凭据工具（如 `/sf/bin/passwd-tool`）和密钥材料都在业务容器内时，直接在目标 Pod 容器内执行 `mysql` 与 `mysqldump`。
-     - 诊断时直接读取容器内的服务配置、初始化脚本和平台凭据工具，把地址、端口、用户和取密命令写入 `DB_HOST`、`DB_PORT`、`DB_USER`、`DB_PASS_CMD`；`deploy.sh` 执行时在容器内通过 `MYSQL_PWD` 动态注入密码，快照流式写回宿主机 `~/.remote-ops/db-snapshots/`。
+   - **路径 B：容器内访问（`DB_VIA=pod`）** — 宿主机无 `~/.my.cnf`、无 `sudo`，或数据库域名解析（如 `mysql.cloud.vt`）、Unix socket、平台凭据工具（如 `/sf/bin/passwd-tool`）和密钥材料都在业务容器内时，直接在目标 Pod 容器内执行 `mysql` 与 `mysqldump`。
+     - 诊断时直接读取容器内的服务配置、初始化脚本和平台凭据工具，把地址、端口、socket、用户和取密命令写入 `DB_HOST`、`DB_PORT`、`DB_SOCKET`、`DB_USER`、`DB_PASS_CMD`；若 `probe_db.sh` 的 `mysqldump_test` 报 2002（socket 路径不匹配），按 `socket:` 输出填入 `DB_SOCKET` 并留空 `DB_HOST`。`deploy.sh` 执行时在容器内通过 `MYSQL_PWD` 动态注入密码，快照流式写回宿主机 `~/.remote-ops/db-snapshots/`。
    - **权限要求**：只读查询需要 `SELECT`；mock 与重置需要 `INSERT, UPDATE, DELETE, DROP`，其中 `TRUNCATE` 依赖 `DROP` 权限。可从 `probe_db.sh` 的 `grant:` 行确认。
    - **验证**：`probe_db.sh`（宿主机或 `--pod` 模式）能成功列出目标库表，或生成后执行 `$D db-tables` 正常返回行数。
    - 数据库问题不影响部署，不计入阻塞项；级别见第 5.2 节。
@@ -187,14 +187,14 @@ Go 项目需将 `/usr/local/go/bin` 与 `$HOME/go/bin` 加入 `PATH`。
 | Pod 的 `pid1` 不是 systemd | 阻塞 | systemctl 方案失效；服务即 PID 1，重启会重建容器并丢失可写层改动 | 结论一句话说明；替代方案为代码挂载 hostPath / PVC 卷配合 `kubectl rollout restart`，或重建镜像 |
 | 找不到目标 Pod 或服务 | 阻塞 | 无法确定部署目标 | 列出候选，请用户指定 |
 | 容器缺少 `sh` | 阻塞 | 所有 `kubectl exec ... sh -c` 不可用 | 极少见，提示需调整部署方案 |
-| 同一代码目录被多个 unit 导入，用户只指定了其中一个 | 风险 | 只重启一个服务时，其余服务继续跑旧代码 | 修复写“部署后执行 `D exec systemctl restart <其余服务>`” |
+| 同一代码目录被多个 unit 导入，用户只指定了其中一个 | 风险 | 只重启一个服务时，其余服务继续跑旧代码 | 将伴随服务写入 `SERVICE_PEERS`，`deploy.sh` 在主服务重启存活后自动联动重启 |
 | `cgo_files > 0` 或存在 `cgo_deps` | 风险 | 无法以 `CGO_ENABLED=0` 静态编译 | 提示在与容器 `libc` 一致的环境编译 |
 | `go.mod` 要求版本高于本机 go | 风险 | 编译失败或触发自动下载工具链 | 升级本机 Go |
 | unit 中 `User=` 非 root | 风险 | 新写入文件需对该用户可读可执行 | 提醒核对目标路径文件权限 |
 | repo 的 `*.service` 与容器内 unit 的 `ExecStart` 或路径不一致 | 风险 | 按 repo 理解的启动方式与线上不符 | 指出差异，以容器内为准 |
 | repo 已有 `deploy.sh` 或已有运维 skill | 风险 | 与新生成的 skill 功能重叠 | 说明差异，由用户决定是否保留 |
 | `AGENTS.md` / `CLAUDE.md` 含部署说明 | 风险 | 可能与生成的运维 skill 冲突 | 由用户决定，本插件不修改这些文件 |
-| 本机 python3 小版本与容器 `python3_version` 不一致 | 建议 | 本地语法检查结果不完全可信 | 用同版本 Python 建 `.venv` |
+| 本机 python 版本与容器 `python3_version` / `python_version` 不一致 | 建议 | 本地语法检查结果不完全可信 | 用同版本 Python 建 `.venv`；Python 2 项目配置 `PY_BIN` 指向本机 Python 2，不推荐 ruff |
 | 本机缺第 2.2 节提效工具（按“适用”列筛选） | 建议 | 本地检查或搜索少一层 | 给出安装命令 |
 | 本机非 Linux，如 Darwin / MINGW | 建议 | 本插件仅适配 Linux | 提醒换用 Linux、虚拟机或 WSL2，不阻塞生成 |
 | 部署路径在 `/` overlay | 事实 | 改动在容器可写层，Pod 重建后丢失 | 环境现状写“临时：Pod 重建后回到镜像版本”；`PERSISTENT=no` |
@@ -218,7 +218,7 @@ Go 项目需将 `/usr/local/go/bin` 与 `$HOME/go/bin` 加入 `PATH`。
 | 账号缺 `INSERT` / `DELETE` / `DROP` 权限 | 建议 | mock 与重置会失败，只读查询正常 | 写明缺失权限交 DBA 处理 |
 | repo 缺少种子数据或 mock SQL 文件 | 建议 | `db-reset` 仅清空，`db-mock` 无现成文件 | 建立 `db/seed.sql` 和 `db/mock/`，内容仅限本服务的表 |
 | 库中有前缀相似但 repo 未引用的表 | 建议 | 可能是废弃表或其他服务的表 | 不写入 `DB_TABLES`，列出请用户确认 |
-| 宿主机 `db_login: FAILED` 或 `my_cnf: MISSING`，但容器内可连 | 事实 | 宿主机侧不能直接连库 | 改用 `DB_VIA=pod` + `DB_PASS_CMD`，环境现状写访问路径；**不要**建议在宿主机建 `~/.my.cnf` |
+| 宿主机 `db_login: FAILED` 或 `my_cnf: MISSING`，但容器内可连 | 事实 | 宿主机侧不能直接连库 | 改用 `DB_VIA=pod` + `DB_PASS_CMD`（若走非默认 socket 同步填 `DB_SOCKET`），环境现状写访问路径；**不要**建议在宿主机建 `~/.my.cnf` |
 | 库中含迁移版本元表（`migrate_version`、`alembic_version`、`schema_migrations` 等） | 事实 | 放入 `DB_TABLES` 会被 `db-reset` 清空，破坏迁移状态 | 排除在 `DB_TABLES` 之外，环境现状注明已排除 |
 | 无表名线索、`sql_files` 与 `db_drivers` | 事实 | 本服务不涉及数据库 | `DB_TABLES` 写 `[]`，doctor 块数据库行写 `[–] 不涉及` |
 

@@ -77,6 +77,7 @@ for t in ssh bash git python3 go tar rg golangci-lint ruff uv jq kubectl; do
 done
 [ -x .venv/bin/python ] && kv venv_python "$(.venv/bin/python --version 2>&1)"
 [ -x .venv/bin/ruff ] && kv venv_ruff "$(.venv/bin/ruff --version 2>&1)"
+if p2=$(command -v python2 2>/dev/null); then kv python2 "$p2 | $(python2 --version 2>&1)"; fi
 
 if command -v go >/dev/null 2>&1; then
   sec "Go 环境"

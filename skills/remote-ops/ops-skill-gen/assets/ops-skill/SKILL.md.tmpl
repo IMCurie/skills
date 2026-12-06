@@ -11,7 +11,7 @@ description: 部署和排查 {{SERVICE}}（{{B_NAME}} 上 k3s Pod 内的 systemd
 |---|---|
 | 节点 | {{B_NAME}}（ssh `{{SSH_HOST}}`，{{B_ARCH}}，{{K3S_VERSION}}） |
 | Pod | namespace `{{NS}}`，label `{{SELECTOR}}`{{CONTAINER_NOTE}} |
-| 服务 | systemd `{{SERVICE}}`，HTTP 端口 {{API_PORT_DESC}} |
+| 服务 | systemd `{{SERVICE}}`{{SERVICE_PEERS_NOTE}}，HTTP 端口 {{API_PORT_DESC}} |
 | 产物 | {{TARGET_DESC}}。{{PERSISTENCE_NOTE}} |
 
 ## 命令

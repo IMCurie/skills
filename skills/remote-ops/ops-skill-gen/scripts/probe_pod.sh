@@ -46,6 +46,7 @@ for t in sh bash tar systemctl journalctl python3 python mysql mysqldump; do
   p=$(command -v "$t" 2>/dev/null); kv "tool[$t]" "${p:-MISSING}"
 done
 command -v python3 >/dev/null 2>&1 && kv python3_version "$(python3 --version 2>&1)"
+command -v python >/dev/null 2>&1 && kv python_version "$(python --version 2>&1)"
 # 容器内数据库线索（宿主机连不上 MySQL 时供回退）
 my_cnfs=""
 for f in "$HOME/.my.cnf" /etc/my.cnf /etc/mysql/my.cnf /sf/etc/my.cnf; do

@@ -90,10 +90,22 @@ def build_values(handoff, pairs, repo):
     if missing:
         die("缺少必填项：" + ", ".join(missing) + "（字段含义见 references/handoff.md）")
 
-    for k in ("CONTAINER", "REMOTE_BIN", "REMOTE_SRC", "GO_PKG", "PY_SRC", "API_PORT",
-              "DB_KIND", "DB_VIA", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASS_CMD",
+    for k in ("CONTAINER", "SERVICE_PEERS", "REMOTE_BIN", "REMOTE_SRC", "GO_PKG", "PY_SRC", "PY_BIN", "API_PORT",
+              "DB_KIND", "DB_VIA", "DB_HOST", "DB_PORT", "DB_SOCKET", "DB_USER", "DB_PASS_CMD",
               "DB_NAME", "DB_TABLES", "DB_TABLES_VERIFIED", "DB_SEED", "DB_MOCK_DIR"):
         v.setdefault(k, "")
+
+    # 伴随服务规范化（空格或逗号分隔，去重且不包含主服务本身）
+    peers = []
+    for p in v["SERVICE_PEERS"].replace(",", " ").split():
+        if p and p != v["SERVICE"] and p not in peers:
+            peers.append(p)
+    v["SERVICE_PEERS"] = " ".join(peers)
+    v["SERVICE_PEERS_NOTE"] = f"，伴随服务 {'、'.join(f'`{p}`' for p in peers)}" if peers else ""
+
+    # kubectl exec --quiet 是 Kubernetes 1.28 引入的参数，低版本（如 k3s 1.26）不传
+    km = re.search(r"v?(\d+)\.(\d+)", v.get("K3S_VERSION", ""))
+    v["EXEC_QUIET"] = "--quiet" if km and (int(km.group(1)), int(km.group(2))) >= (1, 28) else ""
 
     # 由已有值推导出来的项
     slug = re.sub(r"\.service$", "", v["SERVICE"].lower())
@@ -110,10 +122,11 @@ def build_values(handoff, pairs, repo):
     v["C_FLAG"] = f"-c {c} " if c else ""
     v["CONTAINER_NOTE"] = f"，容器 `{c}`" if c else ""
 
-    # 容器里没有 tar 时用 python3 的 tarfile 解包（Python 服务的容器必有 python3）
-    v["PY_UNPACK"] = "tar" if yes(v.get("HAS_TAR", "yes")) else "python3"
+    # 容器里没有 tar 时用容器内 python（python3 或 python）的 tarfile 解包
+    v["PY_UNPACK"] = "tar" if yes(v.get("HAS_TAR", "yes")) else "python"
 
     if lang == "go":
+        v["PY_BIN"] = ""
         v["TARGET_PATH"] = v["REMOTE_BIN"]
         v["TARGET_DESC"] = f"Go 二进制 `{v['REMOTE_BIN']}`，本机编译 `{v['GO_PKG']}`，GOARCH={v['GOARCH']}"
         v["DEPLOY_SCOPE"] = "按工作区编译，未提交的修改和未跟踪的 `.go` 文件都会编译进去"
@@ -125,15 +138,29 @@ def build_values(handoff, pairs, repo):
         steps.append("go test ./...")
         v.setdefault("CHECK_CMD", " && ".join(steps))
     else:
+        pybin = v["PY_BIN"] or "python3"
+        v["PY_BIN"] = pybin
         v["TARGET_PATH"] = v["REMOTE_SRC"]
         v["TARGET_DESC"] = f"Python 源码目录 `{v['REMOTE_SRC']}`，来自本地 `{v['PY_SRC']}`"
         v["DEPLOY_SCOPE"] = (f"推送 `{v['PY_SRC']}` 下 git 跟踪的文件和未被 `.gitignore` 忽略的新文件；"
-                             "被忽略的 `.env`、日志等不推送，本地已删除的文件也不会从容器里删除")
-        # .pyc 写到临时目录，不弄脏 repo；ruff 按本机是否已装决定
-        steps = [f"PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m compileall -q {v['PY_SRC']}"]
-        if shutil.which("ruff"):
-            steps.append(f"ruff check {v['PY_SRC']}")
-        v.setdefault("CHECK_CMD", " && ".join(steps))
+                             "被忽略的 `.env`、日志和 `.pyc` 不推送，本地已删除的文件也不会从容器里删除")
+        is_py2 = bool(re.search(r"(^|/)python2(\.\d+)?$", pybin))
+        if not is_py2 and shutil.which(pybin):
+            ver = subprocess.run([pybin, "--version"], capture_output=True, text=True)
+            is_py2 = (ver.stdout + ver.stderr).strip().startswith("Python 2.")
+        if is_py2:
+            # Python 2 不支持 PYTHONPYCACHEPREFIX 和 ruff，用 py_compile 写临时文件避免污染源码目录
+            v.setdefault(
+                "CHECK_CMD",
+                f'{pybin} -B -c "import os,py_compile,sys; [py_compile.compile(os.path.join(r,f), \'/tmp/py2check.pyc\', doraise=True) '
+                f'for r,_,fs in os.walk(sys.argv[1]) for f in fs if f.endswith(\'.py\')]" {v["PY_SRC"]}',
+            )
+        else:
+            # .pyc 写到临时目录，不弄脏 repo；ruff 按本机是否已装决定
+            steps = [f"PYTHONPYCACHEPREFIX=/tmp/pycache {pybin} -m compileall -q {v['PY_SRC']}"]
+            if shutil.which("ruff"):
+                steps.append(f"ruff check {v['PY_SRC']}")
+            v.setdefault("CHECK_CMD", " && ".join(steps))
     if yes(v["PERSISTENT"]):
         v["PERSISTENCE_NOTE"] = "部署目标在持久卷上，Pod 重建后仍然保留"
     else:
@@ -168,7 +195,7 @@ def set_db_values(v):
     tables = " ".join(kept_tables)
     v["DB_TABLES"] = tables
     if not v["DB_NAME"] or not tables:
-        for k in ("DB_VIA", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASS_CMD",
+        for k in ("DB_VIA", "DB_HOST", "DB_PORT", "DB_SOCKET", "DB_USER", "DB_PASS_CMD",
                   "DB_NAME", "DB_TABLES", "DB_SEED", "DB_MOCK_DIR",
                   "DB_DESC", "DB_SECTION", "DB_DEBUG_ROW", "DB_ACCESS_DESC"):
             v[k] = ""
@@ -182,6 +209,8 @@ def set_db_values(v):
     v["DB_VIA"] = via
     if v["DB_PORT"] and not v["DB_PORT"].isdigit():
         die(f"DB_PORT={v['DB_PORT']!r}：必须是数字")
+    if v["DB_SOCKET"] and v["DB_HOST"] and v["DB_HOST"] != "localhost":
+        print(f"==> 注意：同时设置了 DB_SOCKET={v['DB_SOCKET']} 和 DB_HOST={v['DB_HOST']}，mysql/mysqldump 传非 localhost 的 -h 时会优先走 TCP 忽略 -S；走 socket 请留空 DB_HOST")
     v["DB_PASS_CMD_SH"] = shlex.quote(v["DB_PASS_CMD"])
     bad = [x for x in [v["DB_NAME"], *kept_tables] if not IDENT.match(x)]
     if bad:
@@ -189,6 +218,8 @@ def set_db_values(v):
 
     # 生成人类可读的访问路径说明
     parts = [f"在目标 Pod 容器内执行 `mysql`" if via == "pod" else f"通过 `ssh {v['SSH_HOST']}` 在 {v['B_NAME']} 上执行 `mysql`"]
+    if v["DB_SOCKET"]:
+        parts.append(f"socket `{v['DB_SOCKET']}`")
     if v["DB_HOST"]:
         addr = f"{v['DB_HOST']}:{v['DB_PORT']}" if v["DB_PORT"] else v["DB_HOST"]
         parts.append(f"地址 `{addr}`")
@@ -330,7 +361,9 @@ def main():
     for lp in made_links:
         print(f"==> 符号链接 {os.path.relpath(lp, repo)} -> {os.readlink(lp)}")
     if v["LANG"] == "py" and v["PY_UNPACK"] != "tar":
-        print("==> 容器里没有 tar，Python 代码改用容器内 python3 解包")
+        print("==> 容器里没有 tar，Python 代码改用容器内 python3 / python 解包")
+    if v["SERVICE_PEERS"]:
+        print(f"==> 伴随服务：{v['SERVICE_PEERS']}（主服务重启存活后联动重启）")
     if v["DB_NAME"]:
         print(f"==> 数据库：{v['DB_NAME']}（{v['DB_VIA']}），本服务的表：{v['DB_TABLES']}")
         if v["DB_TABLES_VERIFIED"].lower() == "no":

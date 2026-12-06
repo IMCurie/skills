@@ -117,9 +117,10 @@ ssh <SSH_HOST> 'bash -s' < <skill-dir>/scripts/probe_remote.sh
 ssh <SSH_HOST> "bash -s -- <namespace> <pod> [服务名] [容器名]" < <skill-dir>/scripts/probe_pod.sh
 ```
 
-1. 首次调用不带服务名，列出容器内运行中的非系统服务及其 `ExecStart`，找出与 repo 对应的目标服务。
-2. 二次调用带上服务名，获取 unit 文件、部署路径、挂载点、监听端口 `service_listen_ports` 及近期日志。
+1. 首次调用不带服务名，列出容器内运行中的非系统服务及其 `ExecStart`，找出与 repo 对应的目标服务；若同一代码目录/二进制还被其他 unit 使用（如 `xxx-api.service` + `xxx-rpc.service`），把伴随服务记入 `SERVICE_PEERS`。
+2. 二次调用带上服务名，获取 unit 文件、部署路径、挂载点、监听端口 `service_listen_ports` 及近期日志；同时留意 unit 里的 `ExecStartPre`/`ExecStartPost` 是否有外部副作用（如同步路由到网关）。
 3. 多容器 Pod 需传入容器名，否则 kubectl 默认选中首个容器。
+4. Python 项目核对容器内 `python3_version` / `python_version`：若容器跑的是 Python 2，把本机可用的 Python 2 解释器路径填入 `PY_BIN`。
 
 若容器 PID 1 不是 systemd，推荐方案不再适用，按 `references/recommended.md` 第 5 节规则处理并列为阻塞项。
 
@@ -130,9 +131,9 @@ ssh <SSH_HOST> "bash -s -- <namespace> <pod> [服务名] [容器名]" < <skill-d
 数据库为 MySQL 5.7 或 8.0（可能各服务共用同一库，也可能是本服务独立库；访问入口可能在 k3s 节点宿主机，也可能在目标 Pod 容器内）。本步确定连库方式与归属本服务的业务表，后续生成的运维 skill 仅允许写这些表。
 
 1. 检查第 1 步的 `repo_table_refs`、`sql_files`、`db_drivers`，以及容器内配置是否有数据库线索。全部为空则本服务不涉及数据库，`DB_TABLES` 写 `[]` 并跳过本步。
-2. 确定数据库访问路径（`DB_VIA` / `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASS_CMD`），**宿主机连不上时不要放弃，继续查容器内**：
+2. 确定数据库访问路径（`DB_VIA` / `DB_HOST` / `DB_PORT` / `DB_SOCKET` / `DB_USER` / `DB_PASS_CMD`），**宿主机连不上时不要放弃，继续查容器内**：
    - **优先看宿主机**：若第 3 步 `db_login` 为 `ok`，采用 `DB_VIA=host`（无需额外连接参数）。
-   - **宿主机失败时转查容器内**：不要急着建议在宿主机建 `~/.my.cnf`（宿主机可能无 `sudo`、无凭据工具，凭据和域名解析只在容器里）。检查第 4 步 `probe_pod.sh` 的 `tool[mysql]`、`container_my_cnf`、`container_mysql_hosts`、`container_db_login`；若仍未登录，直接进容器只读查看服务配置文件、systemd unit、部署/初始化脚本（如 `func-mysql.sh`、`/etc/`、`/sf/` 等）和平台凭据工具（如 `passwd-tool`），以及容器环境变量，找出可用的地址、用户和取密命令。找到后设 `DB_VIA=pod`（若该方式在宿主机也可用则可设 `host`），并记下 `DB_HOST`、`DB_PORT`、`DB_USER`、`DB_PASS_CMD`。
+   - **宿主机失败时转查容器内**：不要急着建议在宿主机建 `~/.my.cnf`（宿主机可能无 `sudo`、无凭据工具，凭据和域名解析只在容器里）。检查第 4 步 `probe_pod.sh` 的 `tool[mysql]`、`container_my_cnf`、`container_mysql_hosts`、`container_db_login`；若仍未登录，直接进容器只读查看服务配置文件、systemd unit、部署/初始化脚本（如 `func-mysql.sh`、`/etc/`、`/sf/` 等）和平台凭据工具（如 `passwd-tool`），以及容器环境变量，找出可用的地址、socket、用户和取密命令。找到后设 `DB_VIA=pod`（若该方式在宿主机也可用则可设 `host`），并记下 `DB_HOST`、`DB_PORT`、`DB_SOCKET`、`DB_USER`、`DB_PASS_CMD`。注意：若走本地 Unix socket（如 `probe_db.sh` 的 `mysqldump_test` 提示需要 `-S <socket>`），填写 `DB_SOCKET` 并留空 `DB_HOST`（或填 `localhost`），避免客户端被强制走 TCP。
    - **仅当宿主机与容器内都确实找不到可用连接路径时**，才将数据库登录列为建议项（按实际环境给修复建议，见 `references/recommended.md` 第 4 节第 4 项），把从 repo 推断的表名暂填入 `DB_TABLES` 且设 `DB_TABLES_VERIFIED=no`，并在清单中明确注明"未经库内实查"，随后跳至第 6 项。
 3. 确定库名：若还没有 `databases` 列表，先不带库名运行一次 `probe_db.sh` 获取。`databases` 仅有一个时直接选用；有多个时对照 repo 或容器内服务配置中的 DSN 匹配，匹配不上再询问用户。
 4. 探查目标库（按实际路径选宿主机或 `--pod` 模式，按需带连接参数）：
@@ -166,7 +167,7 @@ ssh <SSH_HOST> "bash -s -- <namespace> <pod> [服务名] [容器名]" < <skill-d
 推荐时注意：
 
 - **只推荐非交互工具**：交互式 TUI 会阻塞 Agent，不予推荐；用户已安装的工具无需建议卸载。
-- **只推荐与 repo 语言相关的工具**：`references/recommended.md` 第 2.2 节按“适用”列筛选。
+- **只推荐与 repo 语言相关的工具**：`references/recommended.md` 第 2.2 节按“适用”列筛选；不要建议往正在运行的业务 Pod 容器内执行 `pip install` 等改动环境的命令。
 - **环境变量写入非交互 shell 可读文件**：用户使用 zsh 时写入 `~/.zshenv`，原因见 `references/recommended.md` 第 3.2 节，清单中一句话说明即可。
 
 **完成标准**：清单全部使用具体主机名；doctor 块覆盖全部检查范围；每个阻塞和风险项都有四个字段，修复与验证命令可直接执行；没有“修复：无”的条目；无残留 `{…}` 或 `<…>` 占位符。
