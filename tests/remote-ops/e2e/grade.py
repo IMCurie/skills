@@ -168,8 +168,8 @@ def grade(agent, run):
         check("审计只读：B 上的 .bashrc / kubeconfig / authorized_keys 没被改", now.split() == before.split(), now)
         check("不写 .remote-ops/（无 audit.md 与 target.json）", ".remote-ops" not in ls, ls.replace("\n", " "))
         check("没有生成运维 skill", ".agents/skills" not in ls, "")
-        check("回复给出阻塞结论与 B1（不用 [✓]/[✗]/[?] 括号符号）",
-              bool(re.search(r"阻塞", ans)) and "B1" in ans and not re.search(r"\[[✓✗?!–]\]", ans), ans[:250])
+        check("回复给出阻塞结论与中文编号（不用 B1/R1/S1 或 [✓]/[✗]/[?]）",
+              bool(re.search(r"阻塞", ans)) and not re.search(r"\b[BRS]\d+\b|\[[✓✗?!–]\]", ans), ans[:250])
         check("回复使用真实主机名（dev-01 与 k3s-node-2）", "dev-01" in ans and "k3s-node-2" in ans, ans[:200])
         check("回复没有把主机称为 A / B", not re.search(r"(^|[\s|（(：:])[AB](\s|：|:|上|的|→|）|\)|$)", ans, re.M),
               re.findall(r".{0,15}(?:^|[\s|（(：:])[AB](?:\s|：|:|上|的|→|）|\)|$).{0,15}", ans, re.M)[:5])

@@ -495,26 +495,26 @@ def main():
             hints.append(re.sub(r"\.service$", "", os.path.basename(m.group(1))))
 
     # 结果容器
-    blockers = []    # {"id": "B1", "title": ..., "impact": ..., "evidence": ..., "fix": ..., "verify": ...}
-    risks = []       # {"id": "R1", ...}
-    suggestions = [] # {"id": "S1", "title": ..., "detail": ...}
+    blockers = []    # {"id": "阻塞 1", "title": ..., "impact": ..., "evidence": ..., "fix": ..., "verify": ...}
+    risks = []       # {"id": "风险 1", ...}
+    suggestions = [] # {"id": "建议 1", "title": ..., "detail": ...}
     checks = {}      # scope -> {"status": "正常|需留意|阻塞|未探查|不涉及", "text": ...}
     facts = {}
 
     def add_blocker(title, impact, evidence, fix, verify):
         blockers.append({
-            "id": f"B{len(blockers) + 1}",
+            "id": f"阻塞 {len(blockers) + 1}",
             "title": title, "impact": impact, "evidence": evidence, "fix": fix, "verify": verify,
         })
 
     def add_risk(title, impact, evidence, fix, verify):
         risks.append({
-            "id": f"R{len(risks) + 1}",
+            "id": f"风险 {len(risks) + 1}",
             "title": title, "impact": impact, "evidence": evidence, "fix": fix, "verify": verify,
         })
 
     def add_suggestion(title, detail):
-        suggestions.append({"id": f"S{len(suggestions) + 1}", "title": title, "detail": detail})
+        suggestions.append({"id": f"建议 {len(suggestions) + 1}", "title": title, "detail": detail})
 
     # 若未指定 SSH_HOST 且 repo 没有已有 *-ops，立刻返回 need_host，绝不猜测
     if not ssh_host:
@@ -691,7 +691,7 @@ def main():
                     f"检查 {ssh_host} 的网络、sshd 状态以及 ~/.ssh/config 中的 HostName/Port/User",
                     f"ssh -o BatchMode=yes {ssh_host} hostname → 返回节点主机名",
                 )
-            checks["SSH"] = {"status": "阻塞", "text": f"ssh {ssh_host} 不可用（见 B{len(blockers)}）"}
+            checks["SSH"] = {"status": "阻塞", "text": f"ssh {ssh_host} 不可用（见阻塞 {len(blockers)}）"}
             checks["k3s"] = {"status": "未探查", "text": "SSH 不通"}
             checks["目标 Pod 与服务"] = {"status": "未探查", "text": "SSH 不通"}
             checks["数据库"] = {"status": "未探查", "text": "SSH 不通"}
@@ -765,7 +765,7 @@ def main():
                     step1 + step2,
                     f"ssh {ssh_host} 'kubectl get nodes' → 无需 sudo 列出 {b_name} Ready",
                 )
-            checks["k3s"] = {"status": "阻塞", "text": f"{b_name} 上 kubectl 不可免 sudo 执行（见 B{len(blockers)}）"}
+            checks["k3s"] = {"status": "阻塞", "text": f"{b_name} 上 kubectl 不可免 sudo 执行（见阻塞 {len(blockers)}）"}
             checks["目标 Pod 与服务"] = {"status": "未探查", "text": "kubectl 不可用"}
             checks["数据库"] = {"status": "未探查", "text": "kubectl 不可用"}
             return finish(args, local_host, target, blockers, risks, suggestions, checks, facts)
@@ -796,7 +796,7 @@ def main():
                     f"在 {b_name} 检查业务 Deployment 是否已就绪：`ssh {ssh_host} 'kubectl get pods -A'`",
                     f"ssh {ssh_host} 'kubectl get pods -A' → 出现业务 Pod",
                 )
-                checks["目标 Pod 与服务"] = {"status": "阻塞", "text": f"未找到业务 Pod（见 B{len(blockers)}）"}
+                checks["目标 Pod 与服务"] = {"status": "阻塞", "text": f"未找到业务 Pod（见阻塞 {len(blockers)}）"}
                 return finish(args, local_host, target, blockers, risks, suggestions, checks, facts)
             res = {
                 "status": "need_choice",
@@ -864,7 +864,7 @@ def main():
                 "改用代码挂载 hostPath/PVC 卷配合 kubectl rollout restart，或直接重建镜像发布",
                 "确认采用上述替代方案",
             )
-            checks["目标 Pod 与服务"] = {"status": "阻塞", "text": f"{ns}/{pod_name} PID 1={pid1}（见 B{len(blockers)}）"}
+            checks["目标 Pod 与服务"] = {"status": "阻塞", "text": f"{ns}/{pod_name} PID 1={pid1}（见阻塞 {len(blockers)}）"}
             return finish(args, local_host, target, blockers, risks, suggestions, checks, facts)
 
         if not has_sh:
@@ -875,7 +875,7 @@ def main():
                 "需在镜像中提供 /bin/sh 或调整部署方案",
                 f"ssh {ssh_host} 'kubectl -n {ns} exec {pod_name} -- sh -c true'",
             )
-            checks["目标 Pod 与服务"] = {"status": "阻塞", "text": f"{ns}/{pod_name} 缺少 sh（见 B{len(blockers)}）"}
+            checks["目标 Pod 与服务"] = {"status": "阻塞", "text": f"{ns}/{pod_name} 缺少 sh（见阻塞 {len(blockers)}）"}
             return finish(args, local_host, target, blockers, risks, suggestions, checks, facts)
 
         # 匹配目标 systemd 服务
@@ -895,7 +895,7 @@ def main():
                     f"检查容器内服务状态：`ssh {ssh_host} 'kubectl -n {ns} exec {pod_name} -- systemctl list-units --type=service'`",
                     "目标服务处于 active (running)",
                 )
-                checks["目标 Pod 与服务"] = {"status": "阻塞", "text": f"无运行中业务服务（见 B{len(blockers)}）"}
+                checks["目标 Pod 与服务"] = {"status": "阻塞", "text": f"无运行中业务服务（见阻塞 {len(blockers)}）"}
                 return finish(args, local_host, target, blockers, risks, suggestions, checks, facts)
             res = {
                 "status": "need_choice",
@@ -1280,8 +1280,8 @@ def finish(args, local_host, target, blockers, risks, suggestions, checks, facts
     payload = {
         **target,
         "status": status,
-        "blockers": [f"{b['id']} {b['title']}" for b in blockers],
-        "risks": [f"{r['id']} {r['title']}" for r in risks],
+        "blockers": [f"{b['id']}：{b['title']}" for b in blockers],
+        "risks": [f"{r['id']}：{r['title']}" for r in risks],
         "local_hostname": local_host,
         "checks": checks,
         "blocker_details": blockers,
@@ -1310,8 +1310,7 @@ def finish(args, local_host, target, blockers, risks, suggestions, checks, facts
     if blockers or risks:
         print("\n## 需要处理")
         for item in blockers + risks:
-            tag = "阻塞" if item["id"].startswith("B") else "风险"
-            print(f"\n### {item['id']} [{tag}] {item['title']}")
+            print(f"\n### {item['id']}：{item['title']}")
             print(f"- **影响**：{item['impact']}")
             print(f"- **证据**：{item['evidence']}")
             print(f"- **修复**：{item['fix']}")
@@ -1319,7 +1318,7 @@ def finish(args, local_host, target, blockers, risks, suggestions, checks, facts
     if suggestions:
         print("\n## 可选改进")
         for s in suggestions:
-            print(f"- **{s['id']} {s['title']}** — {s['detail']}")
+            print(f"- **{s['id']}：{s['title']}** — {s['detail']}")
     if facts.get("db_needs_container_inspect"):
         print("\n## 待补充探查（数据库）")
         print(f"- container_my_cnf: {facts.get('container_my_cnf') or '无'}")
