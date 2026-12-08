@@ -6,7 +6,7 @@
 
 检查内容：
   - frontmatter：name 与目录同名、只含小写字母数字和连字符、≤64 字符；description 1–1024 字符、
-    不含尖括号；只用规范里的字段；compatibility ≤500 字符
+    不含尖括号；只用规范及本仓库允许的字段；compatibility ≤500 字符；disable-model-invocation 仅限 true/false
   - SKILL.md 正文不超过 500 行
   - skill 目录里没有 AGENTS.md / CLAUDE.md（skill 不应带 Agent 指令文件）
   - marketplace.json 里列出的路径都存在，每个 skill 都属于某个分组
@@ -32,7 +32,15 @@ SHARED = {
     "references/handoff.md": ["ops-doctor", "ops-skill-gen"],
 }
 
-ALLOWED_KEYS = {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
+ALLOWED_KEYS = {
+    "name",
+    "description",
+    "license",
+    "compatibility",
+    "metadata",
+    "allowed-tools",
+    "disable-model-invocation",
+}
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 errors, warnings = [], []
@@ -97,6 +105,9 @@ def check_skill(name, d):
         err(f"{where}：description 里不能有尖括号")
     if len(fm.get("compatibility", "")) > 500:
         err(f"{where}：compatibility 超过 500 字符")
+    dmi = fm.get("disable-model-invocation")
+    if dmi is not None and dmi not in ("true", "false"):
+        err(f"{where}：disable-model-invocation 只能是 true 或 false，当前是 '{dmi}'")
     lines = body.count("\n") + 1
     if lines > 500:
         warnings.append(f"{where}：正文 {lines} 行，建议不超过 500 行，细节放进 references/")
