@@ -113,6 +113,13 @@
 
 ## go
 
+### 4.2.0（2026-12-08）
+
+- 新增 `go-code-review`（手动触发 `disable-model-invocation: true`）：纯静态只读双轴审查 Go 业务代码改动，跳过 `*_test.go` 与生成代码，与 `go-test-review` 职责分离。
+  - `SKILL.md` 定义只读纯静态边界、上下文通读流程、双轴判定级别与双轴卡片式报告格式。
+  - `references/checklist.md` 提供「正确性、运行时风险与需求边界」与「Go 设计与品味（标准库参照、文件布局与声明顺序、AI 坏味道拦截）」两轴检查清单。
+- 统一 `go-code-review` 与 `go-test-review` 的报告输出为双轴卡片格式（结论 + 分隔线 + 每条独立标题/位置引用块/问题/改法）。
+
 ### 4.1.0（2026-12-05）
 
 - 将 A–I 常规 Go 测试规范下沉到 `references/checklist.md` 做渐进式披露，`SKILL.md` 聚焦流程、测试规避检查与输出格式。

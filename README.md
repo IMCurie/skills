@@ -95,6 +95,7 @@ npx skills@latest add IMCurie/skills -a <agent>
 
 完整说明见 [skills/go/README.md](skills/go/README.md)。
 
+- **[go-code-review](skills/go/go-code-review/SKILL.md)**：纯静态只读双轴审查 Go 业务代码改动（跳过 `*_test.go`），拦截运行时与并发隐患、AI 坏味道和需求偏移，并以 Go 标准库品味审视抽象、控制流与可读性。手动触发，不改代码、不跑外部命令。
 - **[go-test-review](skills/go/go-test-review/SKILL.md)**：审查 Go 测试代码和 AI 改过的 Go 代码，优先拦截改期望值、削弱断言、跳过或删改测试、业务代码特判测试、放松 CI 或覆盖率配置等测试规避行为，再按 Go 官方测试规范与无需测试边界逐项检查。只报告，不改代码。
 
 ## 维护
