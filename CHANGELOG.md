@@ -113,6 +113,10 @@
 
 ## go
 
+### 4.2.2（2026-12-08）
+
+- 将 `go-code-review` 的 28 行双轴表格并回 `SKILL.md`（61 行单文件），删除 `references/checklist.md` 并去除流程与两轴摘要重复，与 `go-test-review`（65 行单文件）保持对称。
+
 ### 4.2.1（2026-12-08）
 
 - `go-code-review` 实测调优（`pi` / `dsh` 8 组全量盲测 + 8 组 A/B 对照）：

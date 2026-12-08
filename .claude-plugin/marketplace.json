@@ -33,7 +33,7 @@
     {
       "name": "go",
       "description": "Go 开发用 skill。go-code-review 纯静态双轴审查 Go 业务代码，拦截运行时隐患、AI 坏味道与需求偏移，并以 Go 标准库品味审视设计与可读性；go-test-review 审查 Go 测试代码与 AI 改动，拦截测试规避行为并按 Go 测试规范检查。",
-      "version": "4.2.1",
+      "version": "4.2.2",
       "source": "./",
       "strict": false,
       "skills": [
