@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -442,6 +443,63 @@ def main():
     # 确定 SSH_HOST：优先用户显式传入；其次 repo 已有 *-ops/scripts/deploy.sh；绝不从 ~/.ssh/config 猜测
     ssh_host = args.host.strip() or prev.get("SSH_HOST", "").strip()
 
+    # ---------- 0. 已知节点时先测 SSH：连不上立刻快速止损，不做任何其他检查 ----------
+    ctrl_dir = None
+    ctrl_path = ""
+    if ssh_host:
+        ctrl_dir = tempfile.mkdtemp(prefix="ro-doc-")
+        ctrl_path = os.path.join(ctrl_dir, "cm-%C")
+        rc_ssh, _, err_ssh = run_cmd(ssh_base(ssh_host, ctrl_path) + ["true"], timeout=10)
+        if rc_ssh != 0:
+            try:
+                for fn in os.listdir(ctrl_dir):
+                    os.unlink(os.path.join(ctrl_dir, fn))
+                os.rmdir(ctrl_dir)
+            except OSError:
+                pass
+            local_host = socket.gethostname().split(".")[0] or "localhost"
+            err_line = (err_ssh or "连接失败").strip().splitlines()[0]
+            if "permission denied" in err_line.lower():
+                title = f"为 {local_host} → {ssh_host} 配置 SSH 密钥免密登录"
+                fix = f"ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_{ssh_host} -N '' && ssh-copy-id -i ~/.ssh/id_ed25519_{ssh_host}.pub {ssh_host}"
+            else:
+                title = f"修复 {local_host} → {ssh_host} 的 SSH 连通性"
+                fix = f"检查 {ssh_host} 的网络可达性、SSH 端口/防火墙、sshd 状态，以及 ~/.ssh/config 中的 HostName/Port/User"
+            blocker = {
+                "id": "阻塞 1",
+                "title": title,
+                "impact": f"无法通过 SSH 连接到 {ssh_host}，已跳过其余全部检查",
+                "evidence": f"ssh -o BatchMode=yes -o ConnectTimeout=5 {ssh_host} true 报错：{err_line}",
+                "fix": fix,
+                "verify": f"ssh -o BatchMode=yes {ssh_host} hostname → 返回节点主机名",
+            }
+            payload = {
+                "audited_at": datetime.date.today().isoformat(),
+                "SSH_HOST": ssh_host,
+                "B_NAME": ssh_host,
+                "status": "blocked",
+                "stop_reason": "ssh_unreachable",
+                "blockers": [f"阻塞 1：{title}"],
+                "risks": [],
+                "local_hostname": local_host,
+                "checks": {"SSH": {"status": "阻塞", "text": f"ssh {ssh_host} 连接失败：{err_line}"}},
+                "blocker_details": [blocker],
+                "risk_details": [],
+                "suggestions": [],
+                "facts": {},
+            }
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(f"**阻塞** — {local_host} → {ssh_host}：SSH 连接失败（{err_line}），已停止后续所有检查。")
+                print("\n## 需要处理")
+                print(f"\n### 阻塞 1：{title}")
+                print(f"- **影响**：{blocker['impact']}")
+                print(f"- **依据**：{blocker['evidence']}")
+                print(f"- **修复**：{blocker['fix']}")
+                print(f"- **验证**：{blocker['verify']}")
+            sys.exit(1)
+
     # ---------- 1. 本机与 repo 探查 ----------
     local_cmd = ["bash", os.path.join(HERE, "probe_local.sh")]
     if ssh_host:
@@ -645,11 +703,10 @@ def main():
         "text": f"{local_host}：缺少 {', '.join(missing_req)}" if missing_req else f"{local_host}：{' · '.join(tool_versions)}",
     }
 
-    # ---------- 2. 测试 SSH 免密登录 ----------
-    ctrl_dir = tempfile.mkdtemp(prefix="ro-doc-")
-    ctrl_path = os.path.join(ctrl_dir, "cm-%C")
-
+    # ---------- 2. SSH 配置核对与远程探查（SSH 连通性已在第 0 步验证并复用 ControlMaster） ----------
     def cleanup_ctrl():
+        if not ctrl_dir:
+            return
         subprocess.run(["ssh", "-O", "exit", "-o", f"ControlPath={ctrl_path}", ssh_host],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
@@ -669,34 +726,8 @@ def main():
     }
 
     try:
-        rc_ssh, _, err_ssh = run_cmd(ssh_base(ssh_host, ctrl_path) + ["true"], timeout=10)
         ssh_cfg_str = kv_get(loc, "SSH", f"host[{ssh_host}]", "")
         ssh_cfg_ok, ssh_cfg_msg = check_ssh_config_ok(ssh_cfg_str)
-
-        if rc_ssh != 0:
-            err_line = (err_ssh or "连接失败").strip().splitlines()[0]
-            if "permission denied" in err_line.lower():
-                add_blocker(
-                    f"为 {local_host} → {ssh_host} 配置 SSH 密钥免密登录",
-                    "无法免密连接 k3s 节点，所有远程探查与部署不可用",
-                    f"ssh -o BatchMode=yes {ssh_host} true 报错：{err_line}",
-                    f"ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_{ssh_host} -N '' && ssh-copy-id -i ~/.ssh/id_ed25519_{ssh_host}.pub {ssh_host}",
-                    f"ssh -o BatchMode=yes {ssh_host} hostname → 返回节点主机名",
-                )
-            else:
-                add_blocker(
-                    f"修复 {local_host} → {ssh_host} 的 SSH 连通性",
-                    "无法连接 k3s 节点，所有远程探查与部署不可用",
-                    f"ssh -o BatchMode=yes {ssh_host} true 报错：{err_line}",
-                    f"检查 {ssh_host} 的网络、sshd 状态以及 ~/.ssh/config 中的 HostName/Port/User",
-                    f"ssh -o BatchMode=yes {ssh_host} hostname → 返回节点主机名",
-                )
-            checks["SSH"] = {"status": "阻塞", "text": f"ssh {ssh_host} 不可用（见阻塞 {len(blockers)}）"}
-            checks["k3s"] = {"status": "未探查", "text": "SSH 不通"}
-            checks["目标 Pod 与服务"] = {"status": "未探查", "text": "SSH 不通"}
-            checks["数据库"] = {"status": "未探查", "text": "SSH 不通"}
-            return finish(args, local_host, target, blockers, risks, suggestions, checks, facts)
-
         if not ssh_cfg_ok:
             add_suggestion(f"完善 ~/.ssh/config 中 {ssh_host} 的配置", f"{ssh_cfg_msg}，建议补齐 BatchMode yes、ControlMaster auto、ControlPersist 10m。")
 

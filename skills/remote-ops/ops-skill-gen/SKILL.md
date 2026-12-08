@@ -19,7 +19,7 @@ compatibility: 开发机和 k3s 节点均为 Linux；开发机需要 bash、ssh�
   python3 <ops-doctor>/scripts/doctor.py --repo . [--host <SSH_HOST>] --json
   ```
 - 若返回 `need_host` 或 `need_choice`，先向用户确认，绝不自行猜测节点。
-- 若返回 `blocked`（仍有阻塞项），**立即停止，不生成 skill**，直接列出阻塞项与修复命令，提示用户修好后再生成。
+- 若返回 `blocked`（如 SSH 连不上、端口不通、kubectl 不可用等阻塞项），**立刻停止本轮，不生成 skill 也不做任何额外测试**，直接向用户说明阻塞原因与修复方式。
 
 **完成标准。** 已取得 `status=ready` 的目标配置（或在阻塞/待确认时明确停下）。
 
