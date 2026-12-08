@@ -33,8 +33,7 @@ gen() {  # variant base target -> 在 ~/work/<ag>/myapp 生成 skill
   [ "$v" = old ] && R=/home/dev/skillgen-old/scripts/render_ops_skill.py
   docker exec ro-a bash -c "set -e; rm -rf ~/work/$ag; mkdir -p ~/work/$ag; git clone -q ~/ab/$base ~/work/$ag/myapp
     cd ~/work/$ag/myapp; printf '.agents/\ndist/\n.remote-ops/\n' >> .git/info/exclude
-    mkdir -p .remote-ops; cp ~/ab/$tgt .remote-ops/target.json
-    python3 $R --repo . >/dev/null"
+    python3 $R --repo . --from ~/ab/$tgt >/dev/null"
 }
 reset_pods() {
   docker exec ro-b kubectl -n app delete pod -l app=myapp --wait >/dev/null

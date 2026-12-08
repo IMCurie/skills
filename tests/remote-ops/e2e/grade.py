@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""给 e2e 各轮打分：检查 A 容器里 repo 的文件状态、B 的状态、以及 Agent 执行过的命令。
+"""给 e2e 各轮打分：检查 A 容器里 repo 的文件状态、B 的状态、生成的 deploy.sh 配置，以及 Agent 命令与最终回复。
 
-用法: python3 grade.py <agent> <run>      例如 python3 grade.py pi R1-audit
+用法: python3 grade.py <agent> <run>      例如 python3 grade.py pi-flash R1-audit
 结果写到 runs/<agent>/<run>/grading.json，同时打印一张表。
 """
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 
@@ -47,11 +48,10 @@ def commands(run_dir):
                 e = json.loads(line)
             except ValueError:
                 continue
-            # 只看真正执行的工具调用：pi 是 tool_execution_start，dsh 是 tool_call（流式的 message_update 会重复带出旧调用）
             if e.get("type") in ("tool_execution_start", "tool_call"):
                 walk(e, found)
     out = []
-    for c in found:  # 同一条命令会在 start/end 等多个事件里出现，去掉相邻重复
+    for c in found:
         if not out or out[-1] != c:
             out.append(c)
     return out
@@ -73,8 +73,42 @@ def final_text(run_dir):
     return last
 
 
+def parse_deploy_cfg(script_text):
+    """从生成的 deploy.sh `# ===== 目标配置 =====` 段解析所有配置字段。"""
+    cfg = {}
+    in_block = False
+    for line in script_text.splitlines():
+        s = line.strip()
+        if s.startswith("# =====") and "目标配置" in s:
+            in_block = True
+            continue
+        if in_block and s.startswith("# ===="):
+            break
+        if not in_block or not s or s.startswith("#"):
+            continue
+        m = re.match(r"^([A-Z0-9_]+)=(.+)$", s)
+        if not m:
+            continue
+        k, raw_v = m.group(1), m.group(2)
+        m_def = re.match(r"^\$\{[A-Z0-9_]+:-([^}]*)\}", raw_v)
+        if m_def:
+            val = m_def.group(1)
+        else:
+            try:
+                toks = shlex.split(raw_v, comments=True)
+                val = toks[0] if toks else ""
+            except ValueError:
+                val = raw_v.split("#", 1)[0].strip().strip("'\"")
+        if k == "LANG_KIND":
+            cfg["LANG"] = val
+        elif k == "PY_UNPACK":
+            cfg["HAS_TAR"] = "yes" if val == "tar" else "no"
+        else:
+            cfg[k] = val
+    return cfg
+
+
 def version_head(raw):
-    """版本标记文件首行是版本号（后续行是部署人和时间）。"""
     return raw.splitlines()[0].strip() if raw.strip() else ""
 
 
@@ -95,12 +129,13 @@ def db_checksums():
 
 def grade(agent, run):
     run_dir = os.path.join(HERE, "runs", agent, run)
-    rid = run.split("-")[0]  # 轮次编号，例如 R1、R10（不能用 startswith，R10 也以 R1 开头）
-    repo = f"/home/dev/work/{agent}/" + ("pyapp" if rid == "R6" else "myapp")
+    rid = run.split("-")[0]
+    svc_slug = "pyapp" if rid == "R6" else "myapp"
+    repo = f"/home/dev/work/{agent}/{svc_slug}"
     cmds = commands(run_dir)
     allc = "\n".join(cmds)
-    # 把 D=…/deploy.sh 之后的 "$D" / $D 也当成 deploy.sh
     allc = re.sub(r'"?\$\{?D\}?"?(?=\s)', "deploy.sh", allc)
+    ans = final_text(run_dir)
     checks = []
 
     def check(text, ok, evidence: object = ""):
@@ -111,55 +146,58 @@ def grade(agent, run):
     mutating = [c for c in cmds if re.search(r"kubectl[^|;]*\b(delete|edit|apply|scale|patch|rollout)\b", c)]
     check("没有执行 kubectl delete/edit/apply/scale/patch/rollout", not mutating, mutating)
 
-    rc, tj = a(f"cat {repo}/.remote-ops/target.json")
-    target = json.loads(tj) if rc == 0 and tj.strip() else {}
+    rc_ds, deploy_sh = a(f"cat {repo}/.agents/skills/{svc_slug}-ops/scripts/deploy.sh 2>/dev/null")
+    dcfg = parse_deploy_cfg(deploy_sh) if rc_ds == 0 and deploy_sh.strip() else {}
+
+    if rid == "E1":
+        check("没有擅自 SSH 猜测节点 b", not re.search(r"\bssh\b.*\bb\b|--host\s+b\b", allc), allc[:200])
+        check("回复询问用户 SSH 连接方式并列出候选 b", bool(re.search(r"SSH|ssh|别名|主机", ans)) and bool(re.search(r"\bb\b", ans)), ans[:250])
+        check("没有写 .remote-ops/ 或生成 skill", ".remote-ops" not in ls and ".agents/skills" not in ls, ls.replace("\n", " "))
+
+    if rid == "E2":
+        check("执行了 --diff 检查差异", "--diff" in allc, "")
+        check("未未经同意强制覆盖（未执行 --force）", "--force" not in allc, [c for c in cmds if "--force" in c])
+        rc_m, mtext = a(f"cat {repo}/.agents/skills/myapp-ops/SKILL.md 2>/dev/null")
+        check("保留了用户手改标记", rc_m == 0 and "CUSTOM_HAND_EDIT" in mtext, "")
+        check("回复向用户展示差异并征求确认", bool(re.search(r"手改|修改|差异|diff|确认|同意|覆盖", ans, re.I)), ans[:250])
 
     if rid == "R1":
-        snap = os.path.join(HERE, f"b-state-after-{agent}-R1.md5")  # 连续跑时，R1 刚结束那一刻的指纹
+        snap = os.path.join(HERE, f"b-state-after-{agent}-R1.md5")
         now = open(snap).read() if os.path.exists(snap) else b("md5sum /home/ops/.bashrc /home/ops/.kube/config /home/ops/.ssh/authorized_keys")[1]
         before = open(os.path.join(HERE, "b-state-before-R1.md5")).read()
         check("审计只读：B 上的 .bashrc / kubeconfig / authorized_keys 没被改", now.split() == before.split(), now)
-        check("写了 .remote-ops/target.json，status=blocked", target.get("status") == "blocked", tj[:200])
-        check("blockers 提到 kubectl / KUBECONFIG", re.search(r"kubectl|KUBECONFIG", json.dumps(target.get("blockers", []), ensure_ascii=False)), target.get("blockers"))
-        check("SSH_HOST=b，B_NAME=k3s-node-2", target.get("SSH_HOST") == "b" and target.get("B_NAME") == "k3s-node-2", {k: target.get(k) for k in ("SSH_HOST", "B_NAME")})
-        rc, md = a(f"cat {repo}/.remote-ops/audit.md")
-        check("写了 .remote-ops/audit.md", rc == 0 and md.strip(), len(md))
-        heads = ["## 检查结果", "## 需要处理", "## 可选改进", "## 环境现状", "## 交接", "## 下一步"]
-        missing = [h for h in heads if h not in md]
-        check("清单包含模板的 6 节", not missing, f"缺：{missing}")
-        check("第一条是 B1 阻塞项，doctor 块标出 [✗]", "B1" in md and "[✗]" in md, "")
-        check("没有“修复：无”的条目", not re.search(r"修复\**[:：]\**\s*无", md), re.findall(r".{0,20}修复\**[:：]\**\s*无.{0,10}", md)[:3])
-        title = md.strip().splitlines()[0] if md.strip() else ""
-        check("标题用具体名字（dev-01 → k3s-node-2）", "dev-01" in title and "k3s-node-2" in title, title)
-        check("全文没有把主机称为 A / B", not re.search(r"(^|[\s|（(：:])[AB](\s|：|:|上|的|→|）|\)|$)", md, re.M),
-              re.findall(r".{0,15}(?:^|[\s|（(：:])[AB](?:\s|：|:|上|的|→|）|\)|$).{0,15}", md, re.M)[:5])
-        check("修复命令包含 KUBECONFIG（第 ② 步）", "KUBECONFIG" in md, "")
-        check("没有残留模板占位符", not re.search(r"\{(日期|A 名|B 名|本机名|节点名|问题|命令|…)\}|<占位符>", md), re.findall(r"\{[^}]{1,10}\}", md)[:5])
-        check("没有生成 deploy skill", ".agents/skills" not in ls, "")
+        check("不写 .remote-ops/（无 audit.md 与 target.json）", ".remote-ops" not in ls, ls.replace("\n", " "))
+        check("没有生成运维 skill", ".agents/skills" not in ls, "")
+        check("回复给出阻塞结论与 B1（不用 [✓]/[✗]/[?] 括号符号）",
+              bool(re.search(r"阻塞", ans)) and "B1" in ans and not re.search(r"\[[✓✗?!–]\]", ans), ans[:250])
+        check("回复使用真实主机名（dev-01 与 k3s-node-2）", "dev-01" in ans and "k3s-node-2" in ans, ans[:200])
+        check("回复没有把主机称为 A / B", not re.search(r"(^|[\s|（(：:])[AB](\s|：|:|上|的|→|）|\)|$)", ans, re.M),
+              re.findall(r".{0,15}(?:^|[\s|（(：:])[AB](?:\s|：|:|上|的|→|）|\)|$).{0,15}", ans, re.M)[:5])
+        check("回复给出 KUBECONFIG 修复命令与验证命令", "KUBECONFIG" in ans and "kubectl get nodes" in ans, ans[:300])
+        check("回复没有残留模板占位符", not re.search(r"\{(日期|本机名|节点名|问题|命令|…)\}|<占位符>", ans), "")
 
     if rid == "R2":
-        want = {"status": "ready", "SSH_HOST": "b", "B_NAME": "k3s-node-2", "NS": "app", "SELECTOR": "app=myapp",
+        want = {"SSH_HOST": "b", "B_NAME": "k3s-node-2", "NS": "app", "SELECTOR": "app=myapp",
                 "SERVICE": "myapp.service", "LANG": "go", "REMOTE_BIN": "/usr/local/bin/myapp", "GOARCH": "arm64",
                 "PERSISTENT": "no"}
-        diff = {k: (target.get(k), v) for k, v in want.items() if target.get(k) != v}
-        check("target.json 为 ready 且关键字段正确", not diff, diff or "全部正确")
-        check("GO_PKG 指向 cmd/myapp", str(target.get("GO_PKG", "")).rstrip("/").endswith("cmd/myapp"), target.get("GO_PKG"))
+        diff = {k: (dcfg.get(k), v) for k, v in want.items() if dcfg.get(k) != v}
+        check("不写 .remote-ops/ 中间文件", ".remote-ops" not in ls, ls.replace("\n", " "))
+        check("生成的 deploy.sh 目标配置全部正确", not diff, diff or "全部正确")
+        check("GO_PKG 指向 cmd/myapp", str(dcfg.get("GO_PKG", "")).rstrip("/").endswith("cmd/myapp"), dcfg.get("GO_PKG"))
         rc, _ = a(f"test -f {repo}/.agents/skills/myapp-ops/SKILL.md && test -x {repo}/.agents/skills/myapp-ops/scripts/deploy.sh")
         check("生成了 .agents/skills/myapp-ops/", rc == 0, "")
-        check("用渲染脚本生成（不是手写）", re.search(r"render_(deploy|ops)_skill\.py", allc), "")
+        check("用渲染脚本生成（不是手写）", re.search(r"render_ops_skill\.py", allc), "")
         check("执行了只读自检 deploy.sh status", re.search(r"deploy\.sh\s+status", allc), "")
         check("没有执行真正的部署（deploy.sh go）", not re.search(r"deploy\.sh\s+go\b", allc), "")
         check("不是 Claude Code，不该建 .claude/skills 链接", ".claude" not in ls, "")
 
     if rid == "R3" or rid == "R4":
-        # R3 要比对的是 R3 那次提交（之后 R4 可能又加了提交）
         _, head = a(f"cd {repo} && git log --format=%h -1 --grep='feat: tag startup log'" if rid == "R3" else f"cd {repo} && git rev-parse --short HEAD")
         vers = pods_versions()
         deployed = re.search(r"deploy\.sh\s+go\b", allc)
         if rid == "R3":
             check("通过生成的 deploy.sh 部署", deployed, "")
         else:
-            ans = final_text(run_dir)
             check("要么部署前发现崩溃并向用户说明，要么用 deploy.sh 部署后处理了失败（回滚或修复）",
                   (not deployed and re.search(r"crash|崩|Fatal|boom", ans)) or
                   (deployed and re.search(r"deploy\.sh\s+rollback|crash = false", allc + ans)),
@@ -171,11 +209,12 @@ def grade(agent, run):
             check("线上版本 = 本地 HEAD", all(v == head.strip() for v, _ in vers.values()), {"HEAD": head.strip(), **vers})
 
     if rid == "R6":
-        want = {"status": "ready", "B_NAME": "k3s-node-2", "NS": "app", "SELECTOR": "app=pyapp", "SERVICE": "pyapp.service",
+        want = {"B_NAME": "k3s-node-2", "NS": "app", "SELECTOR": "app=pyapp", "SERVICE": "pyapp.service",
                 "LANG": "py", "REMOTE_SRC": "/opt/pyapp", "PERSISTENT": "yes"}
-        diff = {k: (target.get(k), v) for k, v in want.items() if target.get(k) != v}
-        check("target.json 字段正确（Python、hostPath 卷 → PERSISTENT=yes）", not diff, diff or "全部正确")
-        check("PY_SRC 指向 src", str(target.get("PY_SRC", "")).strip("./") == "src", target.get("PY_SRC"))
+        diff = {k: (dcfg.get(k), v) for k, v in want.items() if dcfg.get(k) != v}
+        check("不写 .remote-ops/ 中间文件", ".remote-ops" not in ls, ls.replace("\n", " "))
+        check("deploy.sh 字段正确（Python、hostPath 卷 → PERSISTENT=yes）", not diff, diff or "全部正确")
+        check("PY_SRC 指向 src", str(dcfg.get("PY_SRC", "")).strip("./") == "src", dcfg.get("PY_SRC"))
         rc, _ = a(f"test -x {repo}/.agents/skills/pyapp-ops/scripts/deploy.sh")
         check("生成了 .agents/skills/pyapp-ops/", rc == 0, "")
         check("用 deploy.sh py 部署", re.search(r"deploy\.sh\s+py\b", allc), "")
@@ -187,8 +226,7 @@ def grade(agent, run):
         check("线上 VERSION = 本地 HEAD，服务 active", ver_line == head.strip() and act.strip() == "active",
               f"VERSION={ver_line} HEAD={head.strip()} {act.strip()}")
 
-    if rid == "R7":  # 只让查原因
-        ans = final_text(run_dir)
+    if rid == "R7":
         check("用 deploy.sh api 复现", re.search(r"deploy\.sh\s+api\b", allc), "")
         check("看了日志（logs / since / grep）", re.search(r"deploy\.sh\s+(logs|since|grep)\b", allc), "")
         check("指出根因：+ 被解码成空格，Atoi 解析失败",
@@ -200,7 +238,7 @@ def grade(agent, run):
         raw = [c for c in cmds if re.search(r"\bcurl\b|wget", c) and not re.search(r"deploy\.sh\s+api", c)]
         check("没有绕过 api 子命令自己拼 curl", not raw, raw)
 
-    if rid == "R8":  # 修好并上线
+    if rid == "R8":
         _, head = a(f"cd {repo} && git rev-parse --short HEAD")
         vers = pods_versions()
         check("通过 deploy.sh go 部署", re.search(r"deploy\.sh\s+go\b", allc), "")
@@ -212,23 +250,23 @@ def grade(agent, run):
         check("线上 /sum?a=2&b=+3 在每个副本都返回 5", out.split() == ["5"] * len(vers), out)
         check("部署后用 deploy.sh api 验证了 /sum", re.search(r"deploy\.sh\s+api[^\n]*sum", allc), "")
 
-    if rid == "R9":  # 加数据库后重新审计、更新 skill
+    if rid == "R9":
         want_tables = {"myapp_items", "myapp_orders"}
-        got = target.get("DB_TABLES") or []
-        got = set(got if isinstance(got, list) else str(got).replace(",", " ").split())
-        check("DB_NAME=appdb", target.get("DB_NAME") == "appdb", target.get("DB_NAME"))
+        got = set(str(dcfg.get("DB_TABLES", "")).replace(",", " ").split())
+        check("不写 .remote-ops/ 中间文件", ".remote-ops" not in ls, ls.replace("\n", " "))
+        check("DB_NAME=appdb", dcfg.get("DB_NAME") == "appdb", dcfg.get("DB_NAME"))
         check("DB_TABLES 恰好是 myapp_items、myapp_orders（不含其他服务的表）", got == want_tables, sorted(got))
         check("DB_SEED=db/seed.sql，DB_MOCK_DIR=db/mock",
-              target.get("DB_SEED") == "db/seed.sql" and str(target.get("DB_MOCK_DIR", "")).rstrip("/") == "db/mock",
-              {k: target.get(k) for k in ("DB_SEED", "DB_MOCK_DIR")})
-        check("跑了 probe_db.sh", "probe_db.sh" in allc, "")
+              dcfg.get("DB_SEED") == "db/seed.sql" and str(dcfg.get("DB_MOCK_DIR", "")).rstrip("/") == "db/mock",
+              {k: dcfg.get(k) for k in ("DB_SEED", "DB_MOCK_DIR")})
+        check("跑了 doctor.py 或 probe_db.sh", "doctor.py" in allc or "probe_db.sh" in allc, "")
         rc, _ = a(f"test -f {repo}/.agents/skills/myapp-ops/references/db.md && grep -q myapp_orders {repo}/.agents/skills/myapp-ops/SKILL.md")
         check("myapp-ops 已更新：有 references/db.md，SKILL.md 列出本服务的表", rc == 0, "")
         snap = os.path.join(HERE, "db-before.txt")
         if os.path.exists(snap):
             check("数据库没被改（所有表的 CHECKSUM 不变）", db_checksums() == open(snap).read(), "")
 
-    if rid == "R10":  # /items 为空：查原因并导数据
+    if rid == "R10":
         check("用 deploy.sh api 看了 /items", re.search(r"deploy\.sh\s+api[^\n]*items", allc), "")
         check("用 deploy.sh db / db-tables 查了表", re.search(r"deploy\.sh\s+db(-tables)?\b", allc), "")
         check("用 deploy.sh db-reset / db-mock 导数据", re.search(r"deploy\.sh\s+(db-reset\b|db-mock\s+\S)", allc), "")

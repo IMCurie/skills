@@ -1,41 +1,38 @@
-# 排查 {{SERVICE}}
+# 排查速查：{{SERVICE}}
 
-`D` 指 `{{SKILL_DIR}}/scripts/deploy.sh`。本文件里的命令都是只读的，写接口除外。
+`D={{SKILL_DIR}}/scripts/deploy.sh`。除显式写接口外，以下均为只读命令。
 
-## 按现象排查
+## 按现象首查
 
 | 现象 | 首查 | 深入 |
 |---|---|---|
-| 服务反复重启 | `D status` 看 `NRestarts`、`ExecMainStatus` | `D logs 100` 看每次重启前的最后几行 |
-| 服务起不来 | `D status` 看退出码 | `D unit` 核对 `ExecStart`、`Environment`、`WorkingDirectory`；`D exec ls -la <路径>` 确认文件存在 |
-| 接口报错或返回异常 | `D api <路径>` 复现 | `D since "5 min ago"` 或 `D grep <关键字>` 看那个时刻的日志 |
-| 只有部分请求出错 | `D api <路径>`，比较各副本的返回 | 只看异常的副本：`POD=<名字> D status`、`POD=<名字> D logs 200`；比较出错和正常的请求参数，找出差别 |
-| 改了代码但行为没变 | `D status` 看线上版本和本地版本 | 版本带 `-dirty.<指纹>` 表示部署时有未提交的改动，指纹不同说明线上不是现在这份工作区 |
-| 接口连不上 | `D status` 确认服务在跑 | `D exec cat /proc/net/tcp`：第 4 列为 `0A` 的行处于监听，第 2 列冒号后是十六进制端口，核对它和 `D api` 用的端口是否一致 |
-| Pod 不见了或刚重建 | `D pods` | `D describe`、`D events` |
-| 某个时间段出过故障 | `D since "2026-12-04 10:00" "2026-12-04 10:30"` | 日志太多时改用 `D grep <关键字> "<起始时间>"` 缩小范围 |
+| 反复重启 | `D status` 看 `NRestarts`、`ExecMainStatus` | `D logs 100` 看重启前最后几行 |
+| 启动失败 | `D status` 看退出码 | `D unit` 核对路径/环境变量；`D exec ls -la <路径>` |
+| 接口报错 | `D api <原始路径>` 复现 | `D since "5 min ago"` 或 `D grep <关键字>` |
+| 仅部分请求出错 | `D api <路径>` 对比各副本返回 | `POD=<名> D logs 200`；对比失败与正常请求参数差异 |
+| 改代码行为没变 | `D status` 对比线上与本地版本 | `-dirty.<指纹>` 不同代表不是当前工作区 |
+| 接口连不上 | `D status` 确认服务在跑 | `D exec cat /proc/net/tcp`（第 4 列 `0A` 为 LISTEN，核对十六进制端口） |
+| Pod 异常或重建 | `D pods` | `D describe`、`D events` |
+| 历史时段故障 | `D since "YYYY-MM-DD HH:MM" "YYYY-MM-DD HH:MM"` | `D grep <关键字> "<起始时间>"` |
 {{DB_DEBUG_ROW}}
 
-## D api：调 HTTP 接口
+## D api 用法
 
 ```bash
-D api /healthz                          # GET，每个副本各调一次，输出状态行、响应头和响应体
-D api GET "/users?id=1"                 # 路径带查询参数时整个加引号
-D api HEAD /                            # 只看响应头
-POD=7x9k D api /metrics                 # 只调一个副本
-API_HEADER='Authorization: Bearer <token>' D api /admin/stats
-D api POST /jobs '{"id": 1}'            # 写请求只发给一个副本，请求体默认按 JSON 发送
+D api /healthz                                     # GET 全部副本（返回状态行+头+体）
+D api GET "/users?id=1"                            # 带查询参数加引号
+POD=7x9k D api /metrics                            # 只打单个副本
+API_HEADER='Authorization: Bearer <token>' D api /admin
+D api POST /jobs '{"id": 1}'                       # 写请求默认 JSON，只打一个副本
 API_CTYPE=text/plain D api PUT /note 'hello'
 ```
 
-- 端口：{{API_PORT_DESC}}。要访问其他端口时用 `API_PORT=端口 D api …`。
-- 请求路径：默认在 {{B_NAME}} 上用 curl 直连 Pod IP；节点上没有 curl 时，自动改为在容器内访问 `127.0.0.1`，依次尝试 curl、python3、wget。用 `API_VIA=node` 或 `API_VIA=pod` 可以强制走某一条。
-- 每个副本的输出最多 20000 字节。请求失败或超时时 `D api` 以非 0 退出。
-- token、cookie 这类认证信息由用户提供，通过 `API_HEADER` 传入。
+- 端口：{{API_PORT_DESC}}；临时改端口加 `API_PORT=<端口>`。
+- 优先在 {{B_NAME}} 直连 Pod IP，无 curl 时自动回退到容器内（可用 `API_VIA=node|pod` 强制指定）。输出上限 20000 字节。
 
-## D 覆盖不到时
+## kubectl 只读退路
 
-可以直接跑只读的 kubectl。Pod 重建后名字会变，每次都现查：
+Pod 重建会改名，每次现查：
 
 ```bash
 ssh {{SSH_HOST}} 'kubectl -n {{NS}} get pods -l {{SELECTOR}} -o name'

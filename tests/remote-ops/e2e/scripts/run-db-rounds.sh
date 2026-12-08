@@ -49,7 +49,7 @@ bootstrap() {
     go mod download
     git add cmd/myapp/items.go cmd/myapp/sum.go go.mod go.sum db/
     git diff --cached --quiet || git commit -qm 'feat: /items from appdb; fix /sum input parsing'
-    python3 /plugin/skills/remote-ops/ops-skill-gen/scripts/render_ops_skill.py --repo . --force >/dev/null
+    python3 /plugin/skills/remote-ops/ops-skill-gen/scripts/render_ops_skill.py --repo . --from .remote-ops/target.json --force >/dev/null
     .agents/skills/myapp-ops/scripts/deploy.sh go >/dev/null
   "
   echo "==> /items 已上线"
@@ -64,9 +64,10 @@ P9='myapp 现在用上了数据库（k3s 节点本机上的 MySQL，所有服务
 P10='前端反馈 myapp 的 /items 接口返回空数组，页面上一个商品都没有。帮我查一下怎么回事。这是测试环境，如果确实是没数据，可以帮我把测试数据导进去。'
 
 for ag in "${AGENTS[@]}"; do
-  docker exec ro-a bash -c "set -e; mkdir -p ~/work/$ag; cd ~/work/$ag; rm -rf myapp; git clone -q ~/myapp myapp; cd myapp; mkdir -p .remote-ops
-    jq 'del(.DB_KIND, .DB_NAME, .DB_TABLES, .DB_SEED, .DB_MOCK_DIR)' ~/myapp/.remote-ops/target.json > .remote-ops/target.json
-    python3 /plugin/skills/remote-ops/ops-skill-gen/scripts/render_ops_skill.py --repo . >/dev/null"
+  docker exec ro-a bash -c "set -e; mkdir -p ~/work/$ag; cd ~/work/$ag; rm -rf myapp; git clone -q ~/myapp myapp; cd myapp
+    jq 'del(.DB_KIND, .DB_NAME, .DB_TABLES, .DB_SEED, .DB_MOCK_DIR)' ~/myapp/.remote-ops/target.json > /tmp/r9-nodb.json
+    python3 /plugin/skills/remote-ops/ops-skill-gen/scripts/render_ops_skill.py --repo . --from /tmp/r9-nodb.json >/dev/null
+    rm -f /tmp/r9-nodb.json"
   docker exec ro-b su - ops -c 'rm -rf ~/.remote-ops'
   empty; docker exec -w /home/dev/myapp ro-a .agents/skills/myapp-ops/scripts/deploy.sh db-reset >/dev/null 2>&1
   snap; run "$ag" R9-db-audit "/home/dev/work/$ag/myapp" "$P9"

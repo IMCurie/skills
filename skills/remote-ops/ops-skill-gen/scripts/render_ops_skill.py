@@ -2,27 +2,26 @@
 """把 assets/ops-skill 模板渲染成 repo 里的项目专用运维 skill（部署 + 排查）。
 
 默认生成位置：<repo>/.agents/skills/<服务名>-ops/
-.agents/skills/ 是 Codex、Cursor 等多种 Coding Agent 共同读取的位置。只从自己专属目录读 skill
-的 Agent（例如 Claude Code 读 .claude/skills/），用 --link 在那个目录下建一个指向它的符号链接。
+.agents/skills/ 是 Codex、Cursor、pi、dsh 等 Coding Agent 共同读取的位置。Claude Code 读 .claude/skills/，
+用 --link .claude/skills 建相对符号链接即可。
 
-本脚本只写生成的 skill 目录和 --link 指定的符号链接，不修改任何 Agent 指令文件（AGENTS.md、CLAUDE.md 等）。
+本脚本只写生成的 skill 目录和 --link 指定的符号链接，不修改 AGENTS.md、CLAUDE.md 等指令文件，也不写 .remote-ops/。
 
 用法示例:
-  # 从 ops-doctor 写的交接文件生成（不传 --from 时自动找 .remote-ops/target.json）
-  python3 render_ops_skill.py --repo .
-  # 同时让 Claude Code 能发现它
-  python3 render_ops_skill.py --repo . --link .claude/skills
+  # 直接从 ops-doctor 管道生成（推荐，不落盘中间文件）
+  python3 ../ops-doctor/scripts/doctor.py --repo . --host b --json | python3 render_ops_skill.py --repo . --from -
+  # 同时让 Claude Code 发现它
+  python3 render_ops_skill.py --repo . --from - --link .claude/skills
   # 只看和已有版本的差异，不写文件
-  python3 render_ops_skill.py --repo . --diff
-  # 不用交接文件，全部用 --set 指定
-  python3 render_ops_skill.py --repo . \\
-    --set SSH_HOST=b --set NS=app --set SELECTOR=app=myapp --set SERVICE=myapp.service \\
-    --set LANG=go --set GOARCH=amd64 --set B_ARCH=x86_64 --set K3S_VERSION="k3s v1.31.4+k3s1" \\
-    --set PERSISTENT=no --set REMOTE_BIN=/usr/local/bin/myapp --set GO_PKG=./cmd/myapp
-  可选: --set CONTAINER=xxx  --set CHECK_CMD="make test"  --set HAS_TAR=no ...  --force
+  python3 render_ops_skill.py --repo . --from - --diff
+  # 更新已有 <svc>-ops 的个别参数（自动读取已有 deploy.sh 作为默认值）
+  python3 render_ops_skill.py --repo . --set API_PORT=9090 --diff
+  # 从指定 JSON 文件或全部用 --set 指定
+  python3 render_ops_skill.py --repo . --from target.json --force
 """
 import argparse
 import datetime
+import glob
 import json
 import os
 import re
@@ -36,7 +35,6 @@ from typing import NoReturn
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE_DIR = os.path.join(HERE, "..", "assets", "ops-skill")
 
-HANDOFF_PATH = ".remote-ops/target.json"
 REQUIRED = ["SSH_HOST", "NS", "SELECTOR", "SERVICE", "LANG", "GOARCH", "B_ARCH", "K3S_VERSION", "PERSISTENT"]
 LANG_REQUIRED = {"go": ["REMOTE_BIN", "GO_PKG"], "py": ["REMOTE_SRC", "PY_SRC"]}
 PLACEHOLDER = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
@@ -52,25 +50,77 @@ def yes(val):
     return str(val).strip().lower() in ("yes", "true", "1")
 
 
-def load_handoff(repo, from_file):
-    """读交接文件。返回 (路径, 数据)；没有交接文件时返回 (None, {})。"""
-    if from_file:
-        path = from_file
-    else:
-        path = os.path.join(repo, HANDOFF_PATH)
-        if not os.path.isfile(path):
-            return None, {}
+def load_existing_deploy_cfg(repo, skills_dir):
+    """从 repo 已有的 <skills_dir>/*-ops/scripts/deploy.sh 读取现有目标配置作为默认值。"""
+    pat = os.path.join(repo, skills_dir, "*-ops", "scripts", "deploy.sh")
+    matches = sorted(glob.glob(pat))
+    if len(matches) != 1:
+        return None, {}
+    path = matches[0]
+    cfg = {}
+    in_block = False
     try:
         with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError) as e:
-        die(f"读取 {path} 失败：{e}")
+            for line in f:
+                s = line.strip()
+                if s.startswith("# =====") and "目标配置" in s:
+                    in_block = True
+                    continue
+                if in_block and s.startswith("# ===="):
+                    break
+                if not in_block or not s or s.startswith("#"):
+                    continue
+                m = re.match(r"^([A-Z0-9_]+)=(.+)$", s)
+                if not m:
+                    continue
+                k, raw_v = m.group(1), m.group(2)
+                m_def = re.match(r"^\$\{[A-Z0-9_]+:-([^}]*)\}", raw_v)
+                if m_def:
+                    val = m_def.group(1)
+                else:
+                    try:
+                        tokens = shlex.split(raw_v, comments=True)
+                        val = tokens[0] if tokens else ""
+                    except ValueError:
+                        val = raw_v.split("#", 1)[0].strip().strip("'\"")
+                if k == "LANG_KIND":
+                    cfg["LANG"] = val
+                elif k == "PY_UNPACK":
+                    cfg["HAS_TAR"] = "yes" if val == "tar" else "no"
+                else:
+                    cfg[k] = val
+    except OSError:
+        return None, {}
+    return path, cfg
+
+
+def load_source(repo, from_file, skills_dir):
+    """读取目标数据：支持 --from -（stdin JSON）、--from <文件>，或回退读取已有 deploy.sh。"""
+    if from_file == "-":
+        try:
+            data = json.load(sys.stdin)
+        except ValueError as e:
+            die(f"从 stdin 解析 JSON 失败：{e}")
+        src_label = "stdin"
+    elif from_file:
+        try:
+            with open(from_file, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            die(f"读取 {from_file} 失败：{e}")
+        src_label = os.path.relpath(from_file, repo)
+    else:
+        path, data = load_existing_deploy_cfg(repo, skills_dir)
+        if not path:
+            return None, {}
+        return os.path.relpath(path, repo), data
+
     status = data.get("status")
-    if status != "ready":
-        blockers = data.get("blockers") or ["（交接文件没有列出原因）"]
-        die(f"{path} 的 status 是 {status}，诊断时还有阻塞项：\n   - " + "\n   - ".join(blockers)
-            + "\n   修复后重新跑 ops-doctor，status 变成 ready 后再生成。")
-    return path, data
+    if status and status != "ready":
+        blockers = data.get("blockers") or ["（未列出原因）"]
+        die(f"诊断状态为 {status}，还有阻塞项未修复：\n   - " + "\n   - ".join(blockers)
+            + "\n   请先修复阻塞项并重新诊断，就绪后再生成。")
+    return src_label, data
 
 
 def build_values(handoff, pairs, repo):
@@ -88,7 +138,7 @@ def build_values(handoff, pairs, repo):
         die(f"LANG 必须是 go 或 py，当前是 {lang!r}")
     missing = [k for k in REQUIRED + LANG_REQUIRED[lang] if not v.get(k)]
     if missing:
-        die("缺少必填项：" + ", ".join(missing) + "（字段含义见 references/handoff.md）")
+        die("缺少必填项：" + ", ".join(missing) + "（请通过 doctor.py --json | render_ops_skill.py --from - 或 --set 传入）")
 
     for k in ("CONTAINER", "SERVICE_PEERS", "REMOTE_BIN", "REMOTE_SRC", "GO_PKG", "PY_SRC", "PY_BIN", "API_PORT",
               "DB_KIND", "DB_VIA", "DB_HOST", "DB_PORT", "DB_SOCKET", "DB_USER", "DB_PASS_CMD",
@@ -282,7 +332,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--repo", default=".")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
-    ap.add_argument("--from", dest="from_file", help=f"交接文件路径；默认读 {HANDOFF_PATH}")
+    ap.add_argument("--risk", action="append", default=[], metavar="TEXT", help="附加一条已知风险（可重复）")
+    ap.add_argument("--from", dest="from_file", help="输入 JSON 路径，传 '-' 表示从 stdin 读取（如 doctor.py --json 管道）")
     ap.add_argument("--skills-dir", default=".agents/skills", help="生成到哪个 skills 目录（相对 repo），默认 .agents/skills")
     ap.add_argument("--link", action="append", default=[], metavar="DIR",
                     help="在这个 skills 目录下建符号链接指向生成的 skill，可重复，例如 .claude/skills")
@@ -291,9 +342,12 @@ def main():
     args = ap.parse_args()
 
     repo = os.path.abspath(args.repo)
-    handoff_path, handoff = load_handoff(repo, args.from_file)
-    if handoff_path:
-        print(f"==> 交接文件：{os.path.relpath(handoff_path, repo)}（诊断于 {handoff.get('audited_at', '未知')}）")
+    src_label, handoff = load_source(repo, args.from_file, args.skills_dir)
+    if args.risk:
+        handoff = dict(handoff)
+        handoff["risks"] = list(handoff.get("risks") or []) + list(args.risk)
+    if src_label:
+        print(f"==> 配置来源：{src_label}")
     v = build_values(handoff, args.set, repo)
     skill_rel = os.path.join(args.skills_dir, v["SKILL_NAME"])
     v["SKILL_DIR"] = skill_rel

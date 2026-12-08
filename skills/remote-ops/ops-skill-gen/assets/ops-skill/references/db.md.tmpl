@@ -1,34 +1,26 @@
 # 数据库：{{DB_NAME}}
 
-`D` 指 `{{SKILL_DIR}}/scripts/deploy.sh`。{{DB_ACCESS_DESC}}。可以只读查询任意表，但写操作只允许动本服务的业务表 `{{DB_TABLES}}`（迁移元表已排除，不会被 `db-reset` 清空）。
+`D={{SKILL_DIR}}/scripts/deploy.sh`。{{DB_ACCESS_DESC}}。可只读查任意表；写操作仅允许本服务业务表 `{{DB_TABLES}}`（已排除迁移元表）。
 
 ## 只读查询
 
 ```bash
 D db "SELECT * FROM <表> ORDER BY id DESC LIMIT 20"
-D db "SELECT status, COUNT(*) FROM <表> GROUP BY status"
 D db "SHOW CREATE TABLE <表>"
-D db "EXPLAIN SELECT ..."
-D db-tables                         # 本服务各表的精确行数，以及其他服务指向本服务的外键
+D db-tables                              # 本服务各表精确行数与外部外键
 ```
 
-- 每次只接受一条 `SELECT`、`SHOW`、`DESCRIBE`、`EXPLAIN` 或 `WITH`（MySQL 8.0）语句，在只读事务里执行。
-- 输出超过 20000 字节会截断。查大表要加 `LIMIT`，或者先用 `COUNT(*)` 看看规模。
-- 整条 SQL 用双引号包住，SQL 里的字符串用单引号，例如 `D db "SELECT * FROM t WHERE name = 'x'"`。
+- 仅接受单条 `SELECT` / `SHOW` / `DESCRIBE` / `EXPLAIN` / `WITH` 语句，在只读事务中执行，单次输出上限 20000 字节（大表加 `LIMIT`）。
+- 整条 SQL 用双引号包裹，内部字符串用单引号。排查数据问题时对照 `D api` 返回与 `D db` 记录，先分清是代码问题还是数据问题。
 
-排查数据异常时，把 `D api` 的返回和 `D db` 查到的记录对照着看：数据没问题、接口返回不对，是代码问题；数据本身缺失或状态不对，就接着查是哪里写进来的。
+## 写操作（自动快照，可撤销）
 
-## 写操作
-
-| 命令 | 脚本做什么 |
+| 命令 | 作用 |
 |---|---|
-| `D db-mock <文件>` | 快照 → 检查 SQL 只写本服务的表 → 导入 |
-| `D db-reset` | 快照 → 清空本服务所有表 → 导入种子数据 `{{DB_SEED}}` |
-| `D db-restore [快照名片段]` | 先给当前状态做快照 → 恢复指定快照，默认最近一个 |
-| `D db-snapshot <名称>` / `D db-snapshots` | 手动给本服务的表做快照 / 列出快照 |
+| `D db-mock [文件]` | 快照 → 校验仅写本服务表 → 导入（不带参数列出 `{{DB_MOCK_DIR}}` 下文件） |
+| `D db-reset` | 快照 → 清空本服务表 → 导入种子数据 `{{DB_SEED}}` |
+| `D db-restore [快照片段]` | 先快照当前状态 → 恢复指定快照（默认最近一次） |
+| `D db-snapshot <名>` / `D db-snapshots` | 手动快照 / 列出快照（存在 {{B_NAME}} `~/.remote-ops/db-snapshots/{{SERVICE_SLUG}}/`，保留最近 20 份） |
 
-- mock 文件放在 `{{DB_MOCK_DIR}}`，`D db-mock` 不带参数会列出所有文件。需要新的测试数据时，在 repo 里新建一个 SQL 文件再导入，以后可以重复使用。文件里出现 `DROP DATABASE`、`GRANT`、`USE` 等库级语句，或者写其他服务的表，脚本都会拒绝执行。
-- 快照保存在 {{B_NAME}} 的 `~/.remote-ops/db-snapshots/{{SERVICE_SLUG}}/`，只保留最近 20 份。
-- `D db-tables` 报告有其他服务的表通过外键指向本服务的表时，执行 `db-reset` 前先把这一点告诉用户。
-
-以下操作交给用户处理：写其他服务的表，清空或重建整个库，改表结构（走 repo 的 migration），以及数据库账号和权限。
+- 禁止写其他服务的表、执行库级操作或改表结构（DDL 走 repo migration）。
+- `D db-tables` 提示有其他表外键指向本服务表时，`db-reset` 前先告知用户。

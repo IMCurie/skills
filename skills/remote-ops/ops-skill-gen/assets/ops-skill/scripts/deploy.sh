@@ -7,6 +7,10 @@ cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
 # ===== 目标配置 =====
 SSH_HOST='{{SSH_HOST}}'           # {{B_NAME}} 的 ssh 别名
+B_NAME='{{B_NAME}}'
+B_ARCH='{{B_ARCH}}'
+K3S_VERSION='{{K3S_VERSION}}'
+PERSISTENT='{{PERSISTENT}}'
 NS='{{NS}}'
 SELECTOR='{{SELECTOR}}'
 CONTAINER='{{CONTAINER}}'         # 单容器 Pod 为空

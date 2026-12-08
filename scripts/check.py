@@ -25,12 +25,8 @@ import tempfile
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SKILLS = os.path.join(ROOT, "skills")
 
-# 每个 skill 都要能单独安装，所以共用的文件在各 skill 里各放一份。
-# 格式：相对路径 -> [源 skill, 副本 skill...]（按 skill 名）。改文件时改源 skill 里的那份，再跑 --fix。
-SHARED = {
-    "scripts/probe_pod.sh": ["ops-doctor", "ops-skill-gen"],
-    "references/handoff.md": ["ops-doctor", "ops-skill-gen"],
-}
+# 若有需要跨 skill 保持一致的文件，按 `相对路径 -> [源 skill, 副本 skill...]` 登记。
+SHARED = {}
 
 ALLOWED_KEYS = {
     "name",
